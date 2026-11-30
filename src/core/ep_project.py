@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from src.core.lines import LineManager
+from src.core.integration import INTEGRATION_SEMANTICS_VERSION
 from src.core.region import AnalysisRegion
 from src.core.provenance import mask_summary, snapshot_metadata
 from src.core.project_tables import read_frame, write_frame
@@ -105,6 +106,7 @@ class EpProject:
             md.create_dataset("raw_files", data=[str(p) for p in self.raw_files])
             md.create_dataset("raw_checksums", data=[self.raw_checksums.get(str(p), "") for p in self.raw_files])
             md.attrs["version"] = PROJECT_VERSION
+            md.attrs["integration_semantics_version"] = INTEGRATION_SEMANTICS_VERSION
             md.attrs["created_at"] = self.created_at
             md.attrs["modified_at"] = self.modified_at
             md.create_dataset("config", data=json.dumps(self.config, ensure_ascii=False))
@@ -309,6 +311,18 @@ class EpProject:
                                 stack.append((action, value))
                         state[stack_name] = stack
                     proj.channel_states[channel_id] = state
+
+            if md.attrs.get("integration_semantics_version") != INTEGRATION_SEMANTICS_VERSION:
+                # 旧结果不换算；保留原表，并沿用过期状态直到用户重新积分。
+                states = [(proj.processing_state, proj.integration_df)]
+                states.extend(
+                    (state, state.get("integration_df")) for state in proj.channel_states.values()
+                )
+                for state, frame in states:
+                    if frame is not None:
+                        state["stale_results"] = sorted(
+                            set(state.get("stale_results", [])) | {"integration"}
+                        )
 
         return proj
 

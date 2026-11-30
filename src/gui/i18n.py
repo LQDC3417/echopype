@@ -125,6 +125,10 @@ _TEXTS = {
     # 显示菜单
     "reset_view": {"zh": "重置视图", "en": "Reset View"},
     "fit_view": {"zh": "适应窗口", "en": "Fit to Window"},
+    "view_focus_echogram": {"zh": "专注声图", "en": "Focus Echogram"},
+    "view_reset_layout": {"zh": "恢复默认布局", "en": "Restore Default Layout"},
+    "dock_properties": {"zh": "处理与信息", "en": "Processing & Info"},
+    "fileset_ctrl_title": {"zh": "文件与图层", "en": "Files & Layers"},
     "show_noise_overlay": {"zh": "显示噪声叠加", "en": "Show Noise Overlay"},
     "show_school_overlay": {"zh": "显示鱼群叠加", "en": "Show School Overlay"},
     "show_bottom_line": {"zh": "显示底线", "en": "Show Bottom Line"},
@@ -163,6 +167,19 @@ _TEXTS = {
     "toolbar_fit": {"zh": "适应", "en": "Fit"},
     "toolbar_prev": {"zh": "< 上一个", "en": "< Prev"},
     "toolbar_next": {"zh": "下一个 >", "en": "Next >"},
+    "advanced_parameters": {"zh": "高级参数", "en": "Advanced Parameters"},
+    "canvas_empty_title": {"zh": "声图工作区", "en": "Echogram Workspace"},
+    "canvas_empty_hint": {
+        "zh": "导入 RAW 数据或打开已有项目，开始查看和分析声图。",
+        "en": "Import RAW data or open a project to view and analyze an echogram.",
+    },
+    "welcome_title": {"zh": "欢迎使用", "en": "Welcome"},
+    "welcome_subtitle": {
+        "zh": "导入声学数据或打开已有项目，开始分析。",
+        "en": "Import acoustic data or open an existing project to begin.",
+    },
+    "welcome_recent": {"zh": "最近项目", "en": "Recent Projects"},
+    "welcome_recent_empty": {"zh": "暂无最近项目", "en": "No recent projects"},
     "toolbar_color": {"zh": "颜色", "en": "Color"},
     "toolbar_sv": {"zh": "Sv", "en": "Sv"},
     "toolbar_sv_min": {"zh": "最小", "en": "Min"},
@@ -300,6 +317,9 @@ _TEXTS = {
         "zh": "尚无积分结果。在本页设置参数后点击「回声积分」。",
         "en": "No integration results yet. Set parameters and run Echo Integration.",
     },
+    "integration_empty_short": {"zh": "暂无积分结果", "en": "No integration results"},
+    "integration_view_results": {"zh": "查看结果", "en": "View Results"},
+    "schools_empty_hint": {"zh": "暂无鱼群检测结果", "en": "No school detection results"},
     "integration_summary": {
         "zh": "积分结果 {n} 行（预览最多 200 行）",
         "en": "{n} integration rows (preview up to 200)",
@@ -457,6 +477,21 @@ _TEXTS = {
     "dialog_success": {"zh": "成功", "en": "Success"},
     "dialog_input_error": {"zh": "输入错误", "en": "Input Error"},
     "dialog_processing_error": {"zh": "处理错误", "en": "Processing Error"},
+    "unsaved_changes_title": {"zh": "未保存的项目", "en": "Unsaved Project"},
+    "unsaved_changes_prompt": {
+        "zh": "当前项目有未保存的分析修改。是否保存？",
+        "en": "The current project has unsaved analysis changes. Save them?",
+    },
+    "export_overwrite_title": {"zh": "确认覆盖导出文件", "en": "Confirm Export Overwrite"},
+    "export_overwrite_prompt": {
+        "zh": "以下导出目标已存在：\n{paths}\n\n确认覆盖全部目标吗？",
+        "en": "The following export targets already exist:\n{paths}\n\nOverwrite all targets?",
+    },
+    "msg_export_cancelled": {"zh": "导出已取消，未写入文件", "en": "Export cancelled; no files were written"},
+    "msg_export_zarr_exists": {
+        "zh": "Zarr 目标已存在，为保护已有数据，本批导出已取消：\n{paths}",
+        "en": "Existing Zarr targets are protected; this batch was cancelled:\n{paths}",
+    },
 
     # ── 主窗口消息 ──
     "msg_load_file_first": {"zh": "请先加载文件", "en": "Please load a file first"},

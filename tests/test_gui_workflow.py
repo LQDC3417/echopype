@@ -2,6 +2,7 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QLabel
 
 from src.gui.toolbars import EchogramToolBar, StandardToolBar
 from src.gui.welcome_dialog import WelcomeDialog
+from src.gui.i18n import get_language, set_language
 
 
 def test_echogram_toolbar_has_line_selector_and_no_display_range_controls():
@@ -38,8 +39,29 @@ def test_welcome_dialog_uses_compact_canvas_start_layout():
         assert dialog.new_button.objectName() == "importRawButton"
         assert dialog.open_button.objectName() == "openProjectButton"
         assert dialog.recent_list.objectName() == "recentProjects"
+        assert dialog.recent_list.isHidden()
+        assert not dialog.recent_empty_hint.isHidden()
+        assert dialog.height() < 300
     finally:
         dialog.close()
+
+
+def test_welcome_dialog_empty_state_is_bilingual():
+    QApplication.instance() or QApplication([])
+    previous_language = get_language()
+    try:
+        set_language("en")
+        dialog = WelcomeDialog([])
+        assert dialog.windowTitle() == "Welcome"
+        assert dialog.recent_empty_hint.text() == "No recent projects"
+        dialog.close()
+        set_language("zh")
+        dialog = WelcomeDialog([])
+        assert dialog.windowTitle() == "欢迎使用"
+        assert dialog.recent_empty_hint.text() == "暂无最近项目"
+        dialog.close()
+    finally:
+        set_language(previous_language)
 
 
 def test_line_manager_can_use_active_line_as_reference(monkeypatch):

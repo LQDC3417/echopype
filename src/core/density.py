@@ -10,14 +10,10 @@ from src.core.utils import get_sv_array, sv_to_linear
 
 logger = logging.getLogger("fish_acoustics")
 
-# 物理常数
-FOUR_PI = 4 * np.pi
-
-
 # ── 辅助函数 ──────────────────────────────────────────────
 
 def abc_integral(sv_linear: np.ndarray, dr: np.ndarray, axis=None):
-    """ABC 积分单一来源：ABC = 4π × ∫ Sv_linear × dr。
+    """ABC 积分单一来源：ABC = ∫ Sv_linear × dr。
 
     Parameters
     ----------
@@ -33,7 +29,7 @@ def abc_integral(sv_linear: np.ndarray, dr: np.ndarray, axis=None):
     float 或 np.ndarray
         ABC 值（m²/m²）
     """
-    return FOUR_PI * np.nansum(sv_linear * dr, axis=axis)
+    return np.nansum(sv_linear * dr, axis=axis)
 
 
 def _get_depth_resolution(ds_Sv: xr.Dataset) -> np.ndarray:
@@ -62,11 +58,11 @@ def _get_depth_resolution(ds_Sv: xr.Dataset) -> np.ndarray:
 def density_from_abc(abc: float, ts_default_db: float = -30.0) -> float:
     """ABC → 鱼类密度 (ind/ha)。
 
-    ρ = ABC / (4π·σ_bs) × 10000，σ_bs = 10^(TS/10)
+    ρ = ABC / σ_bs × 10000，σ_bs = 10^(TS/10)
     项目内密度换算的单一来源（回声积分 integration.py 与本模块共用）。
     """
     sigma_bs = 10 ** (ts_default_db / 10)
-    return abc / (FOUR_PI * sigma_bs) * 10000
+    return abc / sigma_bs * 10000
 
 
 # ── 核心计算 ──────────────────────────────────────────────
@@ -78,7 +74,7 @@ def calculate_abc(
     """
     计算 Area Backscattering Coefficient (ABC)
 
-    ABC = 4π × ∫ Sv_linear × dz    [m²/m²]
+    ABC = ∫ Sv_linear × dz    [m²/m²]
 
     Parameters
     ----------
@@ -95,7 +91,7 @@ def calculate_abc(
     Sv = get_sv_array(ds_Sv)
     dr = _get_depth_resolution(ds_Sv)
 
-    # 积分: ABC = 4π × ∫ Sv_linear × dr（单一来源 abc_integral）
+    # 积分: ABC = ∫ Sv_linear × dr（单一来源 abc_integral）
     integrated = abc_integral(sv_to_linear(Sv), dr, axis=1)
     abc = integrated
 

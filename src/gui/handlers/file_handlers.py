@@ -74,6 +74,35 @@ class FileMixin:
             target[path[-1]] = deepcopy(current)
         return snapshot
 
+    def _set_project_dirty(self, dirty: bool = True) -> None:
+        """更新项目未保存状态，并同步窗口修改标记。"""
+        self._project_dirty = bool(dirty)
+        set_modified = getattr(self, "setWindowModified", None)
+        if callable(set_modified):
+            set_modified(bool(dirty))
+
+    def _mark_project_dirty(self) -> None:
+        """当前已有项目数据时标记为未保存。"""
+        if getattr(self, "_current_raw_files", None):
+            self._set_project_dirty(True)
+
+    def _confirm_unsaved_changes(self) -> bool:
+        """切换项目或关闭窗口前处理未保存修改。"""
+        if not getattr(self, "_project_dirty", False):
+            return True
+        choice = QMessageBox.question(
+            self,
+            T("unsaved_changes_title"),
+            T("unsaved_changes_prompt"),
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
+            QMessageBox.Save,
+        )
+        if choice == QMessageBox.Save:
+            return bool(self._save_project())
+        if choice == QMessageBox.Discard:
+            return True
+        return False
+
     def _capture_active_channel_state(self):
         channel = getattr(self, "_current_channel", "")
         if not channel or self._ds_Sv is None:
@@ -224,6 +253,7 @@ class FileMixin:
             self.echogram.clear_grid_overlay()
             self.echogram.clear_single_targets()
         self.echogram.set_data(sv)
+        self._set_canvas_has_data(True)
         self.nav_bar.set_thumbnail(sv)
         self.echogram.set_bottom_line(self._bottom_line)
         self.echogram.set_noise_mask(self._noise_mask_manual)
@@ -267,6 +297,15 @@ class FileMixin:
         self._active_line_id = LineManager.SURFACE_ID
         self._surface_depth_m = 2.0
         self._current_project_path = None
+        self._undo_stack = []
+        self._redo_stack = []
+        if hasattr(self, "_set_project_dirty"):
+            self._set_project_dirty(False)
+        else:
+            self._project_dirty = False
+            set_modified = getattr(self, "setWindowModified", None)
+            if callable(set_modified):
+                set_modified(False)
         self._project_channel_config = self._channel_config_snapshot()
         if hasattr(self, "echogram"):
             self.echogram.set_bottom_line(None)
@@ -401,6 +440,8 @@ class FileMixin:
         if self._current_worker is not None and self._current_worker.isRunning():
             self.statusbar.set_status("请等待当前后台任务完成后再切换项目")
             return
+        if not self._confirm_unsaved_changes():
+            return
         paths, _ = QFileDialog.getOpenFileNames(
             self, T("new_project"), "",
             "Raw Files (*.raw);;All Files (*)"
@@ -473,6 +514,7 @@ class FileMixin:
 
         # 显示
         self._apply_sv_to_display(ds_Sv, sv)
+        self._mark_project_dirty()
         n_pings = ds_Sv.sizes["ping_time"]
         self.statusbar.set_status(T("msg_files_merged", n=n_pings))
         duplicate_count = ds_Sv.attrs.get("merge_duplicate_count", 0)
@@ -489,10 +531,10 @@ class FileMixin:
         worker = getattr(self, "_current_worker", None)
         if worker is not None and worker.isRunning():
             self.statusbar.set_status("请等待当前处理完成后保存快照")
-            return
+            return False
         if not hasattr(self, "_current_raw_files") or not self._current_raw_files:
             QMessageBox.warning(self, T("dialog_warning"), T("msg_no_project"))
-            return
+            return False
 
         # 默认保存到第一个 .raw 同目录
         default_path = self._current_raw_files[0].with_suffix(".ep")
@@ -500,7 +542,7 @@ class FileMixin:
             self, T("save_project"), str(default_path), "EP Project (*.ep)"
         )
         if not path:
-            return
+            return False
 
         try:
             proj = EpProject(self._current_raw_files, self._config)
@@ -524,11 +566,14 @@ class FileMixin:
             saved = proj.save(Path(path))
             _save_recent(str(saved))
             self._current_project_path = saved
+            self._set_project_dirty(False)
             self.statusbar.set_status(T("msg_project_saved", path=str(saved)))
             if hasattr(self, "_refresh_workbench"):
                 self._refresh_workbench()
+            return True
         except Exception as e:
             QMessageBox.critical(self, T("dialog_error"), f"{e}")
+            return False
 
     # ═══════════════════════════════════════════════════════
     # EP 项目：打开
@@ -538,6 +583,8 @@ class FileMixin:
         """打开 .ep 项目文件"""
         if self._current_worker is not None and self._current_worker.isRunning():
             self.statusbar.set_status("请等待当前后台任务完成后再切换项目")
+            return
+        if not self._confirm_unsaved_changes():
             return
         path, _ = QFileDialog.getOpenFileName(
             self, T("open_project"), "", "EP Project (*.ep);;All Files (*)"
@@ -641,6 +688,7 @@ class FileMixin:
             self._update_variable_list(self._ds_Sv)
             corrected_sv = squeeze_sv(self._ds_Sv["Sv_corrected"].values)
             self.echogram.set_data(corrected_sv)
+            self._set_canvas_has_data(True)
             self.nav_bar.set_thumbnail(corrected_sv)
         self._stale_results.update(proj.processing_state.get("stale_results", ()))
         for name, value in (("schools", proj.schools_df), ("integration", proj.integration_df), ("real_sed", proj.sed_df)):
@@ -658,6 +706,7 @@ class FileMixin:
         self._update_surface_line_render()
 
         self.statusbar.set_status(T("msg_project_opened", name=Path(self._current_project_path).name if self._current_project_path else ""))
+        self._set_project_dirty(False)
         if self._noise_enabled is None:
             self.property_panel.processing.chk_noise_enabled.setCheckState(Qt.PartiallyChecked)
             self.statusbar.set_status("旧项目未区分去噪策略与内存处理状态，请在重算去噪设置中明确选择后再运行快照重算")
@@ -683,6 +732,7 @@ class FileMixin:
                 self._config = config
                 self.statusbar.set_status(T("msg_config_loaded", path=path))
                 self.property_panel.processing.load_from_config(self._config)
+                self._mark_project_dirty()
             except Exception as e:
                 QMessageBox.critical(self, T("dialog_error"), f"{e}")
 
@@ -726,6 +776,7 @@ class FileMixin:
         self._set_overlay_actions_enabled(True)
         display_var = "Sv_corrected" if "Sv_corrected" in self._ds_Sv else "Sv"
         self.echogram.set_data(optimize_array_dtype(squeeze_sv(self._ds_Sv[display_var].values)))
+        self._set_canvas_has_data(True)
         if hasattr(self.echogram, "set_file_sources"):
             sources = ds_Sv.source_file.values if "source_file" in ds_Sv else None
             self.echogram.set_file_sources(sources, ds_Sv.ping_time.values)
@@ -798,3 +849,4 @@ class FileMixin:
         cache["noise_mask"] = self._noise_mask_manual
         cache["school_mask"] = self._schools_mask
         cache["surface_depth_m"] = self._surface_depth_m
+        self._mark_project_dirty()

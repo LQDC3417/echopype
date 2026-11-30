@@ -384,46 +384,61 @@ class ProcessingTab(QWidget):
             (3.0, 15.0), "school_minsho_depth", "school_minsho_ping")
         self.school_layout.addRow(T("school_minsho"), pair_row)
 
-        # advanced 方法参数
+        # advanced 方法参数折叠在低频参数组内，保留当前控件值。
+        self.school_advanced_button = QToolButton()
+        self.school_advanced_button.setText(T("advanced_parameters"))
+        self.school_advanced_button.setCheckable(True)
+        self.school_advanced_button.setChecked(False)
+        self.school_advanced_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.school_advanced_button.setArrowType(Qt.RightArrow)
+        self.school_advanced_body = QWidget()
+        advanced_layout = QFormLayout(self.school_advanced_body)
+        advanced_layout.setContentsMargins(0, 0, 0, 0)
+        advanced_layout.setSpacing(6)
+        self.school_layout.addRow(self.school_advanced_button)
+        self.school_layout.addRow(self.school_advanced_body)
+        self.school_advanced_body.hide()
+
         self.spin_min_threshold = QDoubleSpinBox()
         self.spin_min_threshold.setRange(-100, 0)
         self.spin_min_threshold.setValue(-60.0)
         self.spin_min_threshold.setSuffix(" dB")
-        self.school_layout.addRow(T("school_min_threshold"), self.spin_min_threshold)
+        advanced_layout.addRow(T("school_min_threshold"), self.spin_min_threshold)
 
         self.spin_max_depth_dist = QDoubleSpinBox()
         self.spin_max_depth_dist.setRange(0.01, 10)
         self.spin_max_depth_dist.setValue(0.1)
         self.spin_max_depth_dist.setDecimals(2)
         self.spin_max_depth_dist.setSuffix(" m")
-        self.school_layout.addRow(T("school_max_depth_dist"), self.spin_max_depth_dist)
+        advanced_layout.addRow(T("school_max_depth_dist"), self.spin_max_depth_dist)
 
         self.spin_max_ping_dist = QSpinBox()
         self.spin_max_ping_dist.setRange(1, 100)
         self.spin_max_ping_dist.setValue(1)
-        self.school_layout.addRow(T("school_max_ping_dist"), self.spin_max_ping_dist)
+        advanced_layout.addRow(T("school_max_ping_dist"), self.spin_max_ping_dist)
 
         self.spin_max_time_gap = QSpinBox()
         self.spin_max_time_gap.setRange(1, 200)
         self.spin_max_time_gap.setValue(20)
-        self.school_layout.addRow(T("school_max_time_gap"), self.spin_max_time_gap)
+        advanced_layout.addRow(T("school_max_time_gap"), self.spin_max_time_gap)
 
         self.spin_min_shoal_pings = QSpinBox()
         self.spin_min_shoal_pings.setRange(1, 100)
         self.spin_min_shoal_pings.setValue(3)
-        self.school_layout.addRow(T("school_min_shoal_pings"), self.spin_min_shoal_pings)
+        advanced_layout.addRow(T("school_min_shoal_pings"), self.spin_min_shoal_pings)
 
         self.spin_min_shoal_height = QDoubleSpinBox()
         self.spin_min_shoal_height.setRange(0.01, 10)
         self.spin_min_shoal_height.setValue(0.5)
         self.spin_min_shoal_height.setDecimals(2)
         self.spin_min_shoal_height.setSuffix(" m")
-        self.school_layout.addRow(T("school_min_shoal_height"), self.spin_min_shoal_height)
+        advanced_layout.addRow(T("school_min_shoal_height"), self.spin_min_shoal_height)
 
         # 检测按钮（始终可见）
         self.btn_detect_schools = QPushButton(T("btn_detect_schools"))
         self.btn_detect_schools.setProperty("cssClass", "primary")
         self.school_layout.addRow(self.btn_detect_schools)
+        self.school_advanced_button.toggled.connect(self._toggle_school_advanced)
 
         self.school_group.setLayout(self.school_layout)
         layout.addWidget(self.school_group)
@@ -763,14 +778,18 @@ class ProcessingTab(QWidget):
         }
 
     def _on_school_method_changed(self, method: str):
-        """鱼群检测方法切换：只显示当前方法的参数（QFormLayout 行级显隐）"""
-        # 行索引：0=方法, 1-4=echoview 参数, 5-10=advanced 参数, 11=按钮
+        """鱼群检测方法切换：只显示当前方法对应的参数。"""
         echoview_visible = method == "echoview"
         for row in range(1, 5):
             self.school_layout.setRowVisible(row, echoview_visible)
         advanced_visible = method == "advanced"
-        for row in range(5, 11):
-            self.school_layout.setRowVisible(row, advanced_visible)
+        self.school_layout.setRowVisible(5, advanced_visible)
+        self.school_layout.setRowVisible(6, advanced_visible and self.school_advanced_button.isChecked())
+
+    def _toggle_school_advanced(self, expanded: bool) -> None:
+        self.school_advanced_button.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        visible = expanded and self.combo_school_method.currentText() == "advanced"
+        self.school_layout.setRowVisible(6, visible)
 
     def _on_bottom_method_changed(self, method: str):
         """底部检测方法切换：只显示当前方法的参数（QFormLayout 行级显隐）"""
@@ -944,6 +963,8 @@ class ProcessingTab(QWidget):
 class StatsTab(QWidget):
     """统计结果标签页"""
 
+    integration_requested = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
@@ -964,55 +985,47 @@ class StatsTab(QWidget):
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.verticalHeader().setVisible(False)
 
+        self.school_empty_hint = QLabel(T("schools_empty_hint"))
+        self.school_empty_hint.setObjectName("schoolsEmptyHint")
+        self.school_empty_hint.setWordWrap(True)
         schools_layout.addWidget(self.table)
+        schools_layout.addWidget(self.school_empty_hint)
+        self.table.hide()
         schools_group.setLayout(schools_layout)
         layout.addWidget(schools_group, 1)
 
-        # ── 积分结果预览（ESP3 Echo Integration 页也会引用）──
+        # 信息页只显示摘要，完整结果集中在积分页。
         integ_group = QGroupBox(T("tab_echo_integration"))
         integ_layout = QVBoxLayout()
-        integ_layout.setContentsMargins(8, 12, 8, 8)
-        self.integration_table = QTableWidget()
-        self.integration_table.setObjectName("integrationPreview")
-        self.integration_table.setAlternatingRowColors(True)
-        self.integration_table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.integration_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.integration_table.verticalHeader().setVisible(False)
-        self.integration_table.horizontalHeader().setStretchLastSection(True)
-        self.integration_summary = QLabel(T("integration_empty_hint"))
+        integ_layout.setContentsMargins(8, 10, 8, 8)
+        integ_layout.setSpacing(6)
+        self.integration_summary = QLabel(T("integration_empty_short"))
         self.integration_summary.setObjectName("integrationSummary")
+        self.integration_summary.setWordWrap(True)
+        self.integration_button = QPushButton(T("integration_view_results"))
+        self.integration_button.setObjectName("integrationViewResults")
+        self.integration_button.clicked.connect(self.integration_requested)
         integ_layout.addWidget(self.integration_summary)
-        integ_layout.addWidget(self.integration_table)
+        integ_layout.addWidget(self.integration_button, 0, Qt.AlignLeft)
         integ_group.setLayout(integ_layout)
-        layout.addWidget(integ_group, 1)
+        layout.addWidget(integ_group)
 
     def update_integration(self, df) -> None:
         """刷新积分结果预览表。"""
         if df is None or getattr(df, "empty", True):
-            self.integration_table.setRowCount(0)
-            self.integration_table.setColumnCount(0)
-            self.integration_summary.setText(T("integration_empty_hint"))
+            self.integration_summary.setText(T("integration_empty_short"))
             return
-        cols = list(df.columns)
-        self.integration_table.setColumnCount(len(cols))
-        self.integration_table.setHorizontalHeaderLabels([str(c) for c in cols])
-        rows = min(len(df), 200)
-        self.integration_table.setRowCount(rows)
-        for r in range(rows):
-            for c, col in enumerate(cols):
-                val = df.iloc[r, c]
-                if isinstance(val, float):
-                    text = f"{val:.4g}"
-                else:
-                    text = str(val)
-                self.integration_table.setItem(r, c, QTableWidgetItem(text))
         self.integration_summary.setText(T("integration_summary", n=len(df)))
 
     def update_schools(self, schools_df):
         """更新鱼群列表"""
         if schools_df is None or schools_df.empty:
             self.table.setRowCount(0)
+            self.table.hide()
+            self.school_empty_hint.show()
             return
+        self.table.show()
+        self.school_empty_hint.hide()
         self.table.setRowCount(len(schools_df))
         for i, (_, row) in enumerate(schools_df.iterrows()):
             self.table.setItem(i, 0, QTableWidgetItem(str(row.get("school_id", ""))))
@@ -1149,6 +1162,7 @@ class PropertyPanel(QWidget):
     apply_current_clicked = Signal()
     apply_all_clicked = Signal()
     export_clicked = Signal()
+    integration_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1211,10 +1225,10 @@ class PropertyPanel(QWidget):
         ei_layout.setContentsMargins(8, 8, 8, 8)
         ei_layout.setSpacing(8)
         ei_layout.addWidget(self._take_processing_widget(self.processing.integration_group))
-        # 积分结果预览（与 Results 页共用 StatsTab.integration_table 的父级拆分会破坏表格）
-        # 这里只放摘要 + 独立镜像表，由 update_integration_preview 写入。
-        self.ei_result_summary = QLabel(T("integration_empty_hint"))
+        # 完整积分表只在本页显示；无结果时隐藏大块空表。
+        self.ei_result_summary = QLabel(T("integration_empty_short"))
         self.ei_result_summary.setObjectName("eiResultSummary")
+        self.ei_result_summary.setWordWrap(True)
         ei_layout.addWidget(self.ei_result_summary)
         self.ei_result_table = QTableWidget()
         self.ei_result_table.setObjectName("eiResultTable")
@@ -1224,6 +1238,7 @@ class PropertyPanel(QWidget):
         self.ei_result_table.verticalHeader().setVisible(False)
         self.ei_result_table.horizontalHeader().setStretchLastSection(True)
         ei_layout.addWidget(self.ei_result_table, 1)
+        self.ei_result_table.hide()
         ei_layout.addWidget(self._take_processing_widget(self.processing.real_sed_group))
         ei_layout.addStretch()
         self._tabs.addTab(self._scroll_wrap(ei_page), T("task_integration"))
@@ -1279,6 +1294,7 @@ class PropertyPanel(QWidget):
         self.processing.transect_split_clicked.connect(self.transect_split_clicked)
         self.processing.integration_clicked.connect(self.integration_clicked)
         self.processing.real_sed_clicked.connect(self.real_sed_clicked)
+        self.stats.integration_requested.connect(self.integration_requested)
 
     @staticmethod
     def _scroll_wrap(widget: QWidget) -> QScrollArea:
@@ -1347,12 +1363,13 @@ class PropertyPanel(QWidget):
         combo.blockSignals(False)
 
     def update_integration_preview(self, df) -> None:
-        """同步 EI 页与 Results 页的积分预览。"""
+        """更新积分页主表和信息页摘要。"""
         self.stats.update_integration(df)
         if df is None or getattr(df, "empty", True):
             self.ei_result_table.setRowCount(0)
             self.ei_result_table.setColumnCount(0)
-            self.ei_result_summary.setText(T("integration_empty_hint"))
+            self.ei_result_summary.setText(T("integration_empty_short"))
+            self.ei_result_table.hide()
             return
         cols = list(df.columns)
         self.ei_result_table.setColumnCount(len(cols))
@@ -1365,6 +1382,7 @@ class PropertyPanel(QWidget):
                 text = f"{val:.4g}" if isinstance(val, float) else str(val)
                 self.ei_result_table.setItem(r, c, QTableWidgetItem(text))
         self.ei_result_summary.setText(T("integration_summary", n=len(df)))
+        self.ei_result_table.show()
 
     def show_task(self, kind: str) -> None:
         """把右栏切到对应 ESP3 任务页。"""

@@ -1,6 +1,7 @@
 """Mixin: 交互操作：鼠标/区域交互、撤销重做、视图控制、导出"""
 
 import logging
+from pathlib import Path
 
 import numpy as np
 
@@ -137,6 +138,7 @@ class InteractionMixin:
         data = self._variable_cache.get(key)
         if data is not None:
             self.echogram.set_data(data)
+            self._set_canvas_has_data(True)
 
     # ═══════════════════════════════════════════════════════
     # 撤销/重做
@@ -208,8 +210,6 @@ class InteractionMixin:
         from src.core.export import (
             export_schools_to_csv,
         )
-        from src.core.utils import get_output_dir
-
         formats = dlg.get_formats()
         content = dlg.get_content()
         if not formats:
@@ -226,9 +226,52 @@ class InteractionMixin:
         if required_results and not self._ensure_result_exportable(*required_results):
             return
 
-        output_dir = get_output_dir(self._config)
-        exported = []
+        # 只解析路径，不提前创建目录；取消冲突确认时不产生文件系统写入。
+        output_dir = Path(self._config["output"]["dir"])
         sv_stem = "sv_data_partial" if self._input_incomplete else "sv_data"
+
+        # 先完整枚举本批目标，再开始任何写入，保证取消时整批不落盘。
+        targets = []
+        if content.get("sv") and self._ds_Sv is not None:
+            if "zarr" in formats:
+                targets.append(output_dir / f"{sv_stem}.zarr")
+            if "netcdf" in formats:
+                targets.append(output_dir / f"{sv_stem}.nc")
+            if "csv" in formats:
+                targets.append(output_dir / f"{sv_stem}.csv")
+        if content.get("schools") and self._schools_df is not None and not self._schools_df.empty:
+            if "csv" in formats:
+                targets.append(output_dir / "schools.csv")
+        grid_df = getattr(self, "_integration_df", None)
+        if content.get("grid") and grid_df is not None and not grid_df.empty:
+            if "csv" in formats:
+                targets.append(output_dir / "grid_stats.csv")
+        if "excel" in formats:
+            targets.append(output_dir / "results.xlsx")
+
+        existing_zarr = [path for path in targets if path.suffix.lower() == ".zarr" and path.exists()]
+        if existing_zarr:
+            QMessageBox.warning(
+                self,
+                T("dialog_warning"),
+                T("msg_export_zarr_exists", paths="\n".join(str(path) for path in existing_zarr)),
+            )
+            return
+        conflicts = [path for path in targets if path.exists()]
+        if conflicts:
+            choice = QMessageBox.question(
+                self,
+                T("export_overwrite_title"),
+                T("export_overwrite_prompt", paths="\n".join(str(path) for path in conflicts)),
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+                QMessageBox.No,
+            )
+            if choice != QMessageBox.Yes:
+                self.statusbar.set_status(T("msg_export_cancelled"))
+                return
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        exported = []
 
         # 按内容导出
         if content.get("sv") and self._ds_Sv is not None:
@@ -252,7 +295,6 @@ class InteractionMixin:
             if "csv" in formats:
                 exported.append(export_schools_to_csv(self._schools_df, output_dir / "schools.csv"))
 
-        grid_df = getattr(self, "_integration_df", None)
         if content.get("grid") and grid_df is not None and not grid_df.empty:
             if "csv" in formats:
                 from src.core.export import export_density_to_csv

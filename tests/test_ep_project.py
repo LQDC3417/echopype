@@ -1,6 +1,7 @@
 import h5py
 import numpy as np
 import pandas as pd
+import pytest
 
 from src.core.ep_project import EpProject, PROJECT_VERSION
 from src.core.region import AnalysisRegion
@@ -192,6 +193,7 @@ def test_ep_project_reads_legacy_json_result_table(tmp_path):
     assert loaded.integration_df.to_dict(orient="records") == [
         {"count": 1, "station": "湖区"}
     ]
+    assert loaded.processing_state["stale_results"] == ["integration"]
 
 
 def test_unsupported_result_objects_do_not_replace_existing_project(tmp_path):
@@ -212,3 +214,73 @@ def test_unsupported_result_objects_do_not_replace_existing_project(tmp_path):
 
     assert path.read_bytes() == original_bytes
     pd.testing.assert_frame_equal(EpProject.load(path).integration_df, original.integration_df)
+
+
+@pytest.mark.parametrize("stored_version", [None, "unknown"])
+def test_old_integration_semantics_preserve_tables_and_mark_all_channels_stale(
+    tmp_path, stored_version,
+):
+    project = EpProject()
+    frame = pd.DataFrame({"abc": [4 * np.pi * 1e-4], "mean_Sv": [-40.0]})
+    project.integration_df = frame.copy()
+    project.processing_state = {"stale_results": ["noise"]}
+    project.channel_states = {
+        "first": {"integration_df": frame.copy(), "stale_results": ["schools"]},
+        "second": {"integration_df": frame.copy()},
+        "no_result": {},
+    }
+    path = project.save(tmp_path / "old-semantics.ep")
+    with h5py.File(path, "r+") as handle:
+        metadata = handle["metadata"]
+        if stored_version is None:
+            if "integration_semantics_version" in metadata.attrs:
+                del metadata.attrs["integration_semantics_version"]
+        else:
+            metadata.attrs["integration_semantics_version"] = stored_version
+
+    loaded = EpProject.load(path)
+
+    pd.testing.assert_frame_equal(loaded.integration_df, frame, check_exact=True)
+    assert set(loaded.processing_state["stale_results"]) == {"noise", "integration"}
+    assert set(loaded.channel_states["first"]["stale_results"]) == {"schools", "integration"}
+    assert loaded.channel_states["second"]["stale_results"] == ["integration"]
+    assert loaded.channel_states["no_result"]["stale_results"] == []
+    for channel_id in ("first", "second"):
+        pd.testing.assert_frame_equal(
+            loaded.channel_states[channel_id]["integration_df"], frame, check_exact=True,
+        )
+
+    reopened = EpProject.load(loaded.save(tmp_path / "resaved-old.ep"))
+    assert "integration" in reopened.processing_state["stale_results"]
+    assert "integration" in reopened.channel_states["first"]["stale_results"]
+    assert "integration" in reopened.channel_states["second"]["stale_results"]
+    pd.testing.assert_frame_equal(reopened.integration_df, frame, check_exact=True)
+
+
+def test_current_integration_semantics_do_not_mark_new_results_stale(tmp_path):
+    project = EpProject()
+    project.integration_df = pd.DataFrame({"abc": [1e-4], "mean_Sv": [-40.0]})
+    project.channel_states["current"] = {"integration_df": project.integration_df.copy()}
+
+    loaded = EpProject.load(project.save(tmp_path / "current.ep"))
+
+    assert "integration" not in loaded.processing_state.get("stale_results", [])
+    assert "integration" not in loaded.channel_states["current"]["stale_results"]
+
+
+def test_recomputed_integration_can_clear_old_stale_status(tmp_path):
+    project = EpProject()
+    project.integration_df = pd.DataFrame({"abc": [4 * np.pi * 1e-4]})
+    path = project.save(tmp_path / "old.ep")
+    with h5py.File(path, "r+") as handle:
+        if "integration_semantics_version" in handle["metadata"].attrs:
+            del handle["metadata"].attrs["integration_semantics_version"]
+    loaded = EpProject.load(path)
+    assert "integration" in loaded.processing_state["stale_results"]
+
+    loaded.integration_df = pd.DataFrame({"abc": [1e-4]})
+    loaded.processing_state["stale_results"].remove("integration")
+    reopened = EpProject.load(loaded.save(tmp_path / "recomputed.ep"))
+
+    assert "integration" not in reopened.processing_state["stale_results"]
+    assert reopened.integration_df.abc.iloc[0] == 1e-4

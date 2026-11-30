@@ -18,18 +18,24 @@
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QDockWidget,
+    QApplication,
+    QFrame,
     QInputDialog,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QGridLayout,
     QTabWidget,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
+    QLabel,
+    QHBoxLayout,
 )
 
 from src.gui.i18n import T, set_language
@@ -88,8 +94,10 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
     def __init__(self):
         super().__init__()
         self.setWindowTitle(T("app_title"))
-        self.setMinimumSize(1200, 760)
-        self.resize(1400, 900)
+        self._ui_settings = QSettings("Echopype", "FishAcoustics")
+        self._ui_persistence_enabled = QApplication.applicationName() == "Echogram"
+        self._focus_restore_state = None
+        self._set_screen_aware_default_size()
 
         # ── 状态 ──
         self._config: dict | None = None
@@ -115,6 +123,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self._current_worker = None
         self._close_pending = False
         self._closing = False
+        self._project_dirty = False
         self._current_channel = ""
         self._channel_states: dict[str, dict] = {}
         self._channel_corrected: dict[str, object] = {}
@@ -145,6 +154,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self._setup_menubar()
         self._setup_ui()
         self._register_dock_view_actions()
+        self._restore_ui_state()
         self._connect_signals()
         self._apply_default_config()
         self._refresh_workbench()
@@ -155,6 +165,9 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
     def closeEvent(self, event):
         """后台任务运行时延迟关闭，避免阻塞 UI 或销毁活跃 QThread。"""
         if not self._closing:
+            if not self._confirm_unsaved_changes():
+                event.ignore()
+                return
             self._closing = True
             self._cancel_pending_work()
         worker = self._current_worker
@@ -175,7 +188,59 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
             event.ignore()
             self.statusbar.set_status("后台任务结束后将自动关闭")
             return
+        self._save_ui_state()
         super().closeEvent(event)
+
+    def _set_screen_aware_default_size(self) -> None:
+        screen = QApplication.primaryScreen()
+        available = screen.availableGeometry() if screen else None
+        width = available.width() if available else 1400
+        height = available.height() if available else 900
+        self.setMinimumSize(min(1200, width), min(760, height))
+        self.resize(min(1400, width), min(900, height))
+
+    def _clamp_window_to_screen(self) -> None:
+        screens = QApplication.screens()
+        geometry = self.frameGeometry()
+        screen = next((s for s in screens if s.availableGeometry().contains(geometry.center())), None)
+        screen = screen or QApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry()
+        if available.contains(geometry):
+            return
+        width = min(max(self.width(), min(1200, available.width())), available.width())
+        height = min(max(self.height(), min(760, available.height())), available.height())
+        self.setMinimumSize(min(1200, available.width()), min(760, available.height()))
+        self.resize(width, height)
+        x = min(max(geometry.x(), available.left()), available.right() - width + 1)
+        y = min(max(geometry.y(), available.top()), available.bottom() - height + 1)
+        self.move(x, y)
+
+    def _restore_ui_state(self) -> None:
+        if self._ui_persistence_enabled:
+            geometry = self._ui_settings.value("ui/windowGeometry")
+            state = self._ui_settings.value("ui/windowState")
+            if geometry:
+                self.restoreGeometry(geometry)
+            if state:
+                self.restoreState(state)
+        if not self._ui_settings.contains("ui/windowState") or not self._ui_persistence_enabled:
+            self.dock_bottom.hide()
+        self._clamp_window_to_screen()
+
+    def _save_ui_state(self) -> None:
+        if not self._ui_persistence_enabled:
+            return
+        if self._focus_restore_state is not None:
+            self.restoreState(self._focus_restore_state)
+            self._ui_settings.setValue("ui/windowState", self.saveState())
+            for dock in (self.dock_left, self.dock_right, self.dock_bottom):
+                dock.hide()
+        else:
+            self._ui_settings.setValue("ui/windowState", self.saveState())
+        self._ui_settings.setValue("ui/windowGeometry", self.saveGeometry())
+        self._ui_settings.sync()
 
     def _cancel_pending_work(self) -> None:
         """关闭窗口时取消尚未执行的参数和流水线回调。"""
@@ -239,6 +304,12 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         vm = mb.addMenu(T("menu_view"))
         vm.addAction(self._act(T("reset_view"), self._reset_view))
         vm.addAction(self._act(T("fit_view"), self._fit_view))
+        self._act_focus_echogram = self._checkable(T("view_focus_echogram"), False)
+        self._act_focus_echogram.setShortcut(QKeySequence("Ctrl+Shift+F"))
+        self._act_focus_echogram.setToolTip(f"{T('view_focus_echogram')} (Ctrl+Shift+F)")
+        self._act_focus_echogram.toggled.connect(self._set_focus_mode)
+        vm.addAction(self._act_focus_echogram)
+        vm.addAction(self._act(T("view_reset_layout"), self._reset_default_layout))
         vm.addSeparator()
         self._act_noise = self._checkable(T("show_noise_overlay"), True)
         self._act_school = self._checkable(T("show_school_overlay"), True)
@@ -310,6 +381,8 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         if self._current_worker is not None and self._current_worker.isRunning():
             self.statusbar.set_status("请等待当前后台任务完成后再切换项目")
             return
+        if not self._confirm_unsaved_changes():
+            return
         self._current_worker = None
         try:
             from src.gui.handlers.file_handlers import _save_recent
@@ -346,6 +419,37 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
             return
         for dock in (self.dock_left, self.dock_right, self.dock_bottom):
             vm.addAction(dock.toggleViewAction())
+
+    def _set_focus_mode(self, enabled: bool) -> None:
+        if enabled:
+            self._focus_restore_state = self.saveState()
+            for dock in (self.dock_left, self.dock_right, self.dock_bottom):
+                dock.hide()
+            return
+        if self._focus_restore_state is not None:
+            self.restoreState(self._focus_restore_state)
+            self._focus_restore_state = None
+
+    def _reset_default_layout(self) -> None:
+        self._act_focus_echogram.setChecked(False)
+        # 恢复停靠区域和浮动状态；仅调整宽高无法修复用户拖动后的区域交换。
+        for dock, area in (
+            (self.dock_left, Qt.LeftDockWidgetArea),
+            (self.dock_right, Qt.RightDockWidgetArea),
+            (self.dock_bottom, Qt.BottomDockWidgetArea),
+        ):
+            dock.setFloating(False)
+            self.addDockWidget(area, dock)
+        self.dock_left.show()
+        self.dock_right.show()
+        self.dock_bottom.hide()
+        self.resizeDocks([self.dock_left], [240], Qt.Horizontal)
+        self.resizeDocks([self.dock_right], [360], Qt.Horizontal)
+        self.resizeDocks([self.dock_bottom], [160], Qt.Vertical)
+        self._set_screen_aware_default_size()
+        self._clamp_window_to_screen()
+        self._ui_settings.remove("ui/windowGeometry")
+        self._ui_settings.remove("ui/windowState")
 
     def _act(self, text, slot, shortcut=None):
         a = QAction(text, self)
@@ -452,6 +556,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
             "vmin": float(vmin),
             "vmax": float(vmax),
         }
+        self._mark_project_dirty()
         self.echogram.set_colormap(colormap, float(vmin), float(vmax))
         self.property_panel.display.set_values(colormap, vmin, vmax)
 
@@ -494,7 +599,13 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         central_layout = QVBoxLayout(central_widget)
         central_layout.setContentsMargins(0, 0, 0, 0)
         central_layout.setSpacing(0)
-        central_layout.addWidget(self.echogram, 1)
+        canvas = QWidget()
+        canvas_layout = QGridLayout(canvas)
+        canvas_layout.setContentsMargins(0, 0, 0, 0)
+        canvas_layout.addWidget(self.echogram, 0, 0)
+        self._canvas_empty = self._make_canvas_empty_state()
+        canvas_layout.addWidget(self._canvas_empty, 0, 0, Qt.AlignCenter)
+        central_layout.addWidget(canvas, 1)
         central_layout.addWidget(self.nav_bar)
         self.view_tabs.addTab(central_widget, T("view_tab", n=1))
         self.setCentralWidget(self.view_tabs)
@@ -510,7 +621,6 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.dock_left.setFeatures(
             QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable
         )
-        self._hide_dock_title(self.dock_left)
         self.addDockWidget(Qt.LeftDockWidgetArea, self.dock_left)
 
         # ── 右侧 Dock：属性面板 ──
@@ -519,13 +629,12 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         # 保留内部 ProcessingTab 作为各参数弹窗的数据源，但不在 Dock 中展示
         # 处理参数，避免绕过 Apply/确定的执行语义。
         self.property_panel.configure_summary_view()
-        self.dock_right = QDockWidget("属性", self)
+        self.dock_right = QDockWidget(T("dock_properties"), self)
         self.dock_right.setObjectName("dockProperties")
         self.dock_right.setWidget(self.property_panel)
         self.dock_right.setFeatures(
             QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable
         )
-        self._hide_dock_title(self.dock_right)
         self.addDockWidget(Qt.RightDockWidgetArea, self.dock_right)
 
         # ── 底部 Dock：区域浏览器 + 消息日志 tab ──
@@ -544,20 +653,49 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.dock_bottom.setFeatures(
             QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable
         )
-        self._hide_dock_title(self.dock_bottom)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.dock_bottom)
+        self.region_browser.region_added.connect(self._show_bottom_on_first_region)
 
         # 默认尺寸：左 260px，右 300px，底部 160px
         self.resizeDocks([self.dock_left], [240], Qt.Horizontal)
         self.resizeDocks([self.dock_right], [360], Qt.Horizontal)
         self.resizeDocks([self.dock_bottom], [160], Qt.Vertical)
 
-    @staticmethod
-    def _hide_dock_title(dock: QDockWidget) -> None:
-        """去除传统 Dock 标题栏，保留停靠、缩放和菜单中的显示控制。"""
-        title_bar = QWidget(dock)
-        title_bar.setFixedHeight(0)
-        dock.setTitleBarWidget(title_bar)
+    def _make_canvas_empty_state(self) -> QWidget:
+        card = QFrame()
+        card.setObjectName("canvasEmptyCard")
+        card.setMaximumWidth(420)
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(10)
+        title = QLabel(T("canvas_empty_title"))
+        title.setObjectName("canvasEmptyTitle")
+        title.setAlignment(Qt.AlignCenter)
+        layout.addWidget(title)
+        hint = QLabel(T("canvas_empty_hint"))
+        hint.setObjectName("canvasEmptyHint")
+        hint.setWordWrap(True)
+        hint.setAlignment(Qt.AlignCenter)
+        layout.addWidget(hint)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        import_button = QPushButton(T("toolbar_import"))
+        import_button.setProperty("cssClass", "primary")
+        import_button.clicked.connect(self._new_project)
+        open_button = QPushButton(T("toolbar_open_project"))
+        open_button.clicked.connect(self._open_project)
+        buttons.addWidget(import_button)
+        buttons.addWidget(open_button)
+        layout.addLayout(buttons)
+        return card
+
+    def _set_canvas_has_data(self, has_data: bool) -> None:
+        self._canvas_empty.setVisible(not has_data)
+
+    def _show_bottom_on_first_region(self) -> None:
+        self._bottom_tabs.setCurrentIndex(0)
+        self.dock_bottom.show()
 
     # ═══════════════════════════════════════════════════════
     # 消息日志（线程安全）
@@ -676,6 +814,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.property_panel.draw_bottom_clicked.connect(self._start_draw_bottom)
         self.property_panel.update_bottom_clicked.connect(self._on_update_bottom)
         self.property_panel.export_clicked.connect(self._export)
+        self.property_panel.integration_requested.connect(self._show_integration_results)
         self._refresh_line_toolbar()
 
         # 变量列表
@@ -685,6 +824,10 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.region_browser.region_deleted.connect(self._on_region_deleted)
 
         self._set_overlay_actions_enabled(False)
+
+    def _show_integration_results(self) -> None:
+        self.dock_right.show()
+        self.property_panel.show_task("integration")
 
     # ═══════════════════════════════════════════════════════
     # 配置
@@ -828,6 +971,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
 
     def _mark_results_stale(self, *names: str) -> None:
         self._stale_results.update(names)
+        self._mark_project_dirty()
         labels = {"noise": "去噪", "bottom": "底线", "schools": "鱼群", "integration": "积分", "real_sed": "SED"}
         text = "、".join(labels.get(name, name) for name in names)
         if text:

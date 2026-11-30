@@ -142,3 +142,50 @@ def test_gui_existing_zarr_reports_error_before_other_exports(monkeypatch, tmp_p
     assert "sv_data.zarr" in messages[0]
     assert marker.read_text(encoding="utf-8") == "keep"
     assert not (tmp_path / "sv_data.nc").exists()
+
+
+def test_gui_export_conflict_cancel_writes_nothing(monkeypatch, tmp_path):
+    dataset = xr.Dataset({"Sv": ("sample", [-50.0])})
+    existing = tmp_path / "sv_data.nc"
+    existing.write_text("keep", encoding="utf-8")
+
+    class Dialog:
+        Accepted = 1
+
+        def __init__(self, _parent):
+            pass
+
+        def exec(self):
+            return self.Accepted
+
+        def get_formats(self):
+            return ["netcdf"]
+
+        def get_content(self):
+            return {"sv": True, "schools": False, "grid": False}
+
+    calls = []
+    monkeypatch.setattr(interaction_handlers, "ExportDialog", Dialog)
+    monkeypatch.setattr(
+        interaction_handlers.QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: interaction_handlers.QMessageBox.No,
+    )
+    monkeypatch.setattr(
+        "src.core.export.export_to_netcdf",
+        lambda *_args, **_kwargs: calls.append("write"),
+    )
+    host = type("Host", (), {})()
+    host._config = {"output": {"dir": str(tmp_path)}}
+    host._ds_Sv = dataset
+    host._get_analysis_ds = lambda: dataset
+    host._schools_df = None
+    host._integration_df = None
+    host._input_incomplete = False
+    host._ensure_result_exportable = lambda *_names: True
+    host.statusbar = type("StatusBar", (), {"set_status": lambda self, text: calls.append(text)})()
+
+    InteractionMixin._export(host)
+
+    assert calls == ["导出已取消，未写入文件"]
+    assert existing.read_text(encoding="utf-8") == "keep"

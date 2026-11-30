@@ -36,7 +36,7 @@ def _make_sv_dataset(values, echo_range=None):
     return ds
 
 
-def test_integration_threshold_excludes_samples_from_abc():
+def test_integration_threshold_zeroes_backscatter_but_keeps_sample_count():
     ds = _make_sv_dataset([[-80.0, -30.0]], echo_range=[0.0, 1.0])
     grid = IntegrationGrid(
         n_intervals=1,
@@ -49,8 +49,8 @@ def test_integration_threshold_excludes_samples_from_abc():
 
     result = integrate(ds, grid, min_threshold=-70.0, max_threshold=0.0)
 
-    expected = 4 * np.pi * 10 ** (-30.0 / 10.0)
-    assert result.n_good[0, 0] == 1
+    expected = 10 ** (-30.0 / 10.0)
+    assert result.n_good[0, 0] == 2
     assert result.abc[0, 0] == pytest.approx(expected)
 
 

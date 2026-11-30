@@ -39,6 +39,7 @@ def test_replay_is_repeatable_and_refuses_changed_raw(tmp_path, monkeypatch):
     manifest = (tmp_path / "one/manifest.json").read_text(encoding="utf-8")
     assert '"analysis_region_enabled": false' in manifest
     assert '"saved_region"' not in manifest
+    assert '"integration_semantics_version": "abc_linear_min_threshold_zero_v1"' in manifest
     np.testing.assert_allclose(ds.Sv, -50.)
     with pytest.raises(FileExistsError):
         replay_project(path, tmp_path / "one")

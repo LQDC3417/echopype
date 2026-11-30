@@ -55,6 +55,8 @@ def execution_metadata(
     surface_depth_m=0.0, max_depth_m=None, integration_settings=None,
 ) -> dict:
     """记录一次成功计算实际使用的输入、设置和实现版本。"""
+    from src.core.integration import INTEGRATION_SEMANTICS_VERSION
+
     raw_files = []
     for raw_path in raw_paths:
         path = Path(raw_path)
@@ -85,6 +87,7 @@ def execution_metadata(
     for source_path in (
         Path(__file__).with_name("processing.py"),
         Path(__file__).with_name("integration.py"),
+        Path(__file__).with_name("density.py"),
         Path(__file__).with_name("region.py"),
         Path(__file__).parents[1] / "gui" / "workers.py",
     ):
@@ -100,6 +103,7 @@ def execution_metadata(
     return {
         "schema_version": "1.0",
         "kind": "integration_run",
+        "integration_semantics_version": INTEGRATION_SEMANTICS_VERSION,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "channel_id": str(channel_id),
         "config": config,

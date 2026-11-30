@@ -51,52 +51,25 @@ def open_single_file(raw_file: Path, config: dict):
 
 
 def _detect_waveform_mode(echodata, channel_id=None) -> tuple:
-    """
-    从 EchoData 自动检测 waveform_mode 和 encode_mode。
-
-    Returns
-    -------
-    (waveform_mode, encode_mode) : (str, str)
-        waveform_mode: "CW" 或 "BB"
-        encode_mode: "complex" 或 "power"
-    """
-    try:
-        bg = echodata["Sonar/Beam_group1"]
-
-        def selected_values(variable):
-            values = bg[variable]
-            if channel_id is not None and "channel" in values.dims:
-                labels = {}
-                for value in values.channel.values:
-                    label = value.decode("utf-8") if isinstance(value, bytes) else str(value)
-                    labels[label] = value
-                if str(channel_id) not in labels:
-                    raise ValueError(f"Beam_group1 中不存在所选通道：{channel_id}")
-                values = values.sel(channel=[labels[str(channel_id)]])
-            return values.values
-
-        # 检测 transmit_type: "CW" → narrowband, "FM"/"BB" → broadband
-        transmit_type = selected_values("transmit_type")
-        if transmit_type.ndim > 1:
-            transmit_type = transmit_type[0]  # 取第一个 channel
-        first_type = str(transmit_type.flat[0]).upper() if transmit_type.size > 0 else "CW"
-
-        if first_type in ("FM", "BB"):
-            waveform_mode = "BB"
-        else:
-            waveform_mode = "CW"
-
-        # 检测 beam_type: 1=complex, 3=power/angle
-        beam_type = int(selected_values("beam_type")[0]) if "beam_type" in bg else 1
-        encode_mode = "complex" if beam_type == 1 else "power"
-
-        logger.info(f"自动检测: waveform_mode={waveform_mode}, encode_mode={encode_mode}")
-        return waveform_mode, encode_mode
-    except (ValueError, KeyError):
-        raise
-    except Exception as e:
-        logger.warning(f"自动检测失败，使用默认值 CW/power: {e}")
+    """读取首个波束组的记录方式，供 Sv 和 TS 使用同一校准入口。"""
+    bg = echodata["Sonar/Beam_group1"]
+    if channel_id is not None:
+        labels = {v.decode("utf-8") if isinstance(v, bytes) else str(v) for v in bg.channel.values}
+        if str(channel_id) not in labels:
+            raise ValueError(f"Beam_group1 中不存在所选通道：{channel_id}")
+    sonar = echodata["Sonar"]
+    if "waveform_encode_descr" in sonar:
+        # echopype 按波束组顺序保存记录方式。beam_type 仅描述换能器几何。
+        description = sonar["waveform_encode_descr"].values.astype(str).flat[0]
+        modes = {"power": ("CW", "power"), "complex_CW": ("CW", "complex"),
+                 "complex_FM": ("BB", "complex")}
+        if description not in modes:
+            raise ValueError(f"不支持的波束组记录方式：{description}")
+        return modes[description]
+    # EK60 类功率记录没有 EK80 的编码描述，也没有复数虚部。
+    if "backscatter_r" in bg and "backscatter_i" not in bg:
         return "CW", "power"
+    raise ValueError("缺少波形与编码记录，无法选择校准模式")
 
 
 def _add_depth(ds_Sv: xr.Dataset, echodata) -> xr.Dataset:

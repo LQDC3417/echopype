@@ -205,6 +205,8 @@ def test_reset_analysis_state_resets_project_gui_state():
     host._active_line_id = "custom"
     host._surface_depth_m = 8.0
     host._current_project_path = Path("old.ep")
+    host._undo_stack = [("noise_mask", object())]
+    host._redo_stack = [("noise_mask", object())]
 
     FileMixin._reset_analysis_state(host)
 
@@ -216,6 +218,8 @@ def test_reset_analysis_state_resets_project_gui_state():
     assert host._active_line_id == "surface"
     assert host._surface_depth_m == 2.0
     assert host._current_project_path is None
+    assert host._undo_stack == []
+    assert host._redo_stack == []
     assert host.echogram.lines == {}
     assert host.echogram.colormap == ("jet", -90.0, -30.0)
 
@@ -250,6 +254,33 @@ def test_open_project_refuses_switch_while_worker_is_running(monkeypatch):
 
     assert host._current_worker is worker
     assert "后台任务" in host.statusbar.message
+
+
+def test_unsaved_changes_prompt_blocks_cancel_and_accepts_save_or_discard(monkeypatch):
+    host = _host()
+    host._project_dirty = True
+    host._save_project = lambda: True
+
+    monkeypatch.setattr(
+        file_handlers.QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: file_handlers.QMessageBox.Cancel,
+    )
+    assert FileMixin._confirm_unsaved_changes(host) is False
+
+    monkeypatch.setattr(
+        file_handlers.QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: file_handlers.QMessageBox.Discard,
+    )
+    assert FileMixin._confirm_unsaved_changes(host) is True
+
+    monkeypatch.setattr(
+        file_handlers.QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: file_handlers.QMessageBox.Save,
+    )
+    assert FileMixin._confirm_unsaved_changes(host) is True
 
 
 def test_invalid_config_preserves_current_config(monkeypatch):

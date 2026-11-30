@@ -8,7 +8,9 @@ from pathlib import Path
 import numpy as np
 
 from src.core.ep_project import EpProject
-from src.core.integration import ESUType, create_integration_grid, integrate
+from src.core.integration import (
+    INTEGRATION_SEMANTICS_VERSION, ESUType, create_integration_grid, integrate,
+)
 from src.core.lines import LineManager
 from src.core.processing import prepare_analysis_dataset
 from src.core.region import AnalysisRegion
@@ -114,6 +116,7 @@ def replay_project(project_path, output_dir, progress=None):
         implementation.update(source.name.encode())
         implementation.update(source.read_bytes())
     manifest.update(kind="snapshot_integration_run", project_file=str(Path(project_path).resolve()),
+                    integration_semantics_version=INTEGRATION_SEMANTICS_VERSION,
                     selected_channel_id=channel_id, channel_binding=channel_binding,
                     config=run_config,
                     steps=[

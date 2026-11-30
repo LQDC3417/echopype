@@ -36,15 +36,14 @@ def test_channel_combo_and_integration_preview(qapp):
         assert panel.ei_result_table.rowCount() == 2
         assert panel.ei_result_table.columnCount() == 3
         assert "2" in panel.ei_result_summary.text()
-        assert panel.stats.integration_table.rowCount() == 2
-        assert (
-            panel.ei_result_table.editTriggers()
-            == panel.stats.integration_table.editTriggers()
-            == QTableWidget.NoEditTriggers
-        )
+        assert not panel.ei_result_table.isHidden()
+        assert panel.stats.findChild(QTableWidget, "integrationPreview") is None
+        assert panel.ei_result_table.editTriggers() == QTableWidget.NoEditTriggers
+        assert "2" in panel.stats.integration_summary.text()
 
         panel.update_integration_preview(None)
         assert panel.ei_result_table.rowCount() == 0
+        assert panel.ei_result_table.isHidden()
     finally:
         panel.close()
 

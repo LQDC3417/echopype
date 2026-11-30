@@ -5,7 +5,7 @@ import pandas as pd
 import xarray as xr
 
 from src.core.density import (
-    calculate_abc, sv_statistics_summary,
+    abc_integral, calculate_abc, density_from_abc, sv_statistics_summary,
 )
 
 
@@ -44,6 +44,26 @@ def test_calculate_abc_positive():
     assert (df["abc"] >= 0).all()
 
 
+def test_abc_and_density_match_hand_calculated_backscatter():
+    # 两个有效样本厚度分别为 2 m、3 m；缺测样本不贡献回波。
+    abc = abc_integral(np.array([1e-4, 1e-5, np.nan]), np.array([2., 3., 4.]))
+    np.testing.assert_allclose(abc, 0.00023)
+    np.testing.assert_allclose(density_from_abc(abc, -30.), 2300.)
+    np.testing.assert_allclose(density_from_abc(0., -30.), 0.)
+
+
+def test_calculate_abc_uses_corrected_sv_without_changing_input():
+    ds = xr.Dataset(
+        {"Sv": (("ping_time", "range_sample"), [[-40., -50.]]),
+         "Sv_corrected": (("ping_time", "range_sample"), [[-50., -60.]])},
+        coords={"ping_time": [0], "echo_range": ("range_sample", [1., 3.])},
+    )
+    original = ds.copy(deep=True)
+
+    np.testing.assert_allclose(calculate_abc(ds, {}).abc, [0.000022])
+    xr.testing.assert_identical(ds, original)
+
+
 # ── sv_statistics_summary ─────────────────────────────────
 
 def test_sv_statistics_summary_basic():
@@ -62,7 +82,7 @@ def test_abc_uses_each_ping_sample_thickness():
     ds["Sv"][:] = -40.
     ds["echo_range"][:] = [[1., 2., 3.], [1., 3., 5.]]
     values = calculate_abc(ds, {}).abc.to_numpy()
-    np.testing.assert_allclose(values, 4 * np.pi * 1e-4 * np.array([3., 6.]))
+    np.testing.assert_allclose(values, 1e-4 * np.array([3., 6.]))
 
 
 def test_abc_keeps_last_valid_sample_when_ping_has_nan_tail():

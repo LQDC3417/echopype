@@ -20,6 +20,10 @@ from src.core.utils import get_sv_array, get_vertical_coords, sv_to_linear
 
 logger = logging.getLogger("fish_acoustics")
 
+# Echoview 的零散射显示值；计算中仍用精确的线性零，NaN 单独表示缺测。
+ZERO_SV_DB = -999.0
+INTEGRATION_SEMANTICS_VERSION = "abc_linear_min_threshold_zero_v1"
+
 
 class ESUType(Enum):
     """EDSU 类型枚举"""
@@ -293,7 +297,7 @@ def create_integration_grid(
 
 
 def _compute_abc_density(
-    sv_layer: np.ndarray,
+    sv_linear_layer: np.ndarray,
     dr_layer: np.ndarray,
     ts_default_db: float,
 ) -> tuple:
@@ -301,8 +305,8 @@ def _compute_abc_density(
 
     Parameters
     ----------
-    sv_layer : np.ndarray
-        该层的 Sv 数组（可能含 NaN 掩码）
+    sv_linear_layer : np.ndarray
+        该层的线性 sv 数组（阈值以下为零，缺测为 NaN）
     dr_layer : np.ndarray
         深度分辨率数组
     ts_default_db : float
@@ -316,8 +320,8 @@ def _compute_abc_density(
     from src.core.density import abc_integral, density_from_abc
 
     # EDSU 报告每 ping 垂直积分的均值，不随区间 ping 数增大。
-    valid_pings = np.isfinite(sv_layer).any(axis=1)
-    abc = float(np.mean(abc_integral(sv_to_linear(sv_layer[valid_pings]),
+    valid_pings = np.isfinite(sv_linear_layer).any(axis=1)
+    abc = float(np.mean(abc_integral(sv_linear_layer[valid_pings],
                                      dr_layer[valid_pings], axis=1)))
     density_ha = density_from_abc(abc, ts_default_db)
     return abc, density_ha
@@ -342,7 +346,7 @@ def integrate(
     grid : IntegrationGrid
         积分网格定义
     min_threshold : float
-        最小 Sv 阈值 (dB)，低于此值的样本被排除
+        最小 Sv 阈值 (dB)，低于此值的样本线性置零，仍计入有效样本分母
     max_threshold : float
         最大 Sv 阈值 (dB)，高于此值的样本被排除
     exclude_below_bottom : bool
@@ -394,7 +398,10 @@ def integrate(
         dr_interval = dr[p_start:p_end, :] if dr.ndim == 2 else np.broadcast_to(dr, sv_interval.shape)
 
         depth_interval = depth[p_start:p_end]
-        valid_interval = np.isfinite(sv_interval) & (sv_interval >= min_threshold) & (sv_interval <= max_threshold)
+        valid_interval = np.isfinite(sv_interval) & (sv_interval <= max_threshold)
+        # 最小阈值置零与最大阈值 No data 分开处理，不能共用缺测掩码。
+        below_threshold = sv_interval < min_threshold
+        linear_interval = np.where(below_threshold, 0.0, sv_to_linear(sv_interval))
         if exclude_below_bottom and bottom_depth_m is not None:
             bottom = bottom_depth_m[p_start:p_end, np.newaxis]
             valid_interval &= ~np.isfinite(bottom) | (depth_interval < bottom)
@@ -409,11 +416,13 @@ def integrate(
             n_good[i, j] = int(np.sum(valid_mask))
             n_excluded[i, j] = n_total[i, j] - n_good[i, j]
             if n_good[i, j] > 0:
-                sv_valid = sv_interval[valid_mask]
-                mean_Sv[i, j] = float(10 * np.log10(np.mean(sv_to_linear(sv_valid))))
-                min_Sv[i, j] = float(np.min(sv_valid))
-                max_Sv[i, j] = float(np.max(sv_valid))
-                sv_filtered = np.where(valid_mask, sv_interval, np.nan)
+                sv_valid = sv_interval[valid_mask & ~below_threshold]
+                linear_mean = float(np.mean(linear_interval[valid_mask]))
+                mean_Sv[i, j] = 10 * np.log10(linear_mean) if linear_mean > 0 else ZERO_SV_DB
+                # 最小值不包含阈值产生的零散射；纯零单元仍区别于全缺测。
+                min_Sv[i, j] = float(np.min(sv_valid)) if sv_valid.size else ZERO_SV_DB
+                max_Sv[i, j] = float(np.max(sv_valid)) if sv_valid.size else ZERO_SV_DB
+                sv_filtered = np.where(valid_mask, linear_interval, np.nan)
                 abc[i, j], density_ind_ha[i, j] = _compute_abc_density(
                     sv_filtered, dr_interval, ts_default_db
                 )
@@ -452,6 +461,10 @@ def integration_statistics_summary(result: IntegrationResult) -> dict:
     if not np.any(valid_mask):
         return {"n_intervals": 0, "n_layers": 0, "total_good_samples": 0}
 
+    linear_means = np.where(result.mean_Sv[valid_mask] == ZERO_SV_DB, 0.0,
+                            sv_to_linear(result.mean_Sv[valid_mask]))
+    global_mean = float(np.average(linear_means, weights=result.n_good[valid_mask]))
+
     return {
         "n_intervals": result.n_intervals,
         "n_layers": result.n_layers,
@@ -459,9 +472,7 @@ def integration_statistics_summary(result: IntegrationResult) -> dict:
         "total_excluded_samples": int(np.sum(result.n_excluded)),
         "total_samples": int(np.sum(result.n_total)),
         "coverage_ratio": float(np.sum(result.n_good) / np.sum(result.n_total)) if np.sum(result.n_total) > 0 else 0.0,
-        "mean_Sv_global": float(10 * np.log10(np.average(
-            sv_to_linear(result.mean_Sv[valid_mask]), weights=result.n_good[valid_mask]
-        ))),
+        "mean_Sv_global": 10 * np.log10(global_mean) if global_mean > 0 else ZERO_SV_DB,
         "abc_global": float(np.nanmean(result.abc[valid_mask])),
         "density_global": float(np.nanmean(result.density_ind_ha[valid_mask])),
     }

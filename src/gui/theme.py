@@ -233,6 +233,40 @@ QGroupBox::title {
     padding: 0 6px;
     color: #5C6773;
 }
+QTabWidget#propertyTaskTabs QGroupBox {
+    border: none;
+    border-top: 1px solid #D5D9DE;
+    border-radius: 0;
+    margin-top: 8px;
+    padding-top: 8px;
+    background: transparent;
+    font-size: 14px;
+}
+QTabWidget#propertyTaskTabs QGroupBox::title {
+    left: 0;
+    padding: 0 4px 0 0;
+    color: #34414D;
+}
+QTabWidget#propertyTaskTabs QLabel {
+    font-size: 13px;
+}
+QTabWidget#propertyTaskTabs QSpinBox,
+QTabWidget#propertyTaskTabs QDoubleSpinBox,
+QTabWidget#propertyTaskTabs QComboBox,
+QTabWidget#propertyTaskTabs QPushButton,
+QTabWidget#propertyTaskTabs QToolButton {
+    min-height: 28px;
+    font-size: 13px;
+}
+QTabWidget#propertyTaskTabs QGroupBox QLabel,
+QTabWidget#propertyTaskTabs QGroupBox QCheckBox {
+    font-size: 13px;
+}
+QTabWidget#propertyTaskTabs QLabel#integrationSummary,
+QTabWidget#propertyTaskTabs QLabel#eiResultSummary,
+QTabWidget#propertyTaskTabs QLabel#schoolsEmptyHint {
+    font-size: 12px;
+}
 
 /* ── 数值输入 ── */
 QSpinBox, QDoubleSpinBox {
@@ -307,6 +341,20 @@ QPushButton[cssClass="danger"]:hover {
 /* ── 欢迎页 ── */
 QDialog#welcomeDialog {
     background-color: #E8EAED;
+}
+QFrame#canvasEmptyCard {
+    background-color: #FFFFFF;
+    border: 1px solid #C5CAD0;
+    border-radius: 6px;
+}
+QLabel#canvasEmptyTitle {
+    color: #1F2933;
+    font-size: 16px;
+    font-weight: 600;
+}
+QLabel#canvasEmptyHint, QLabel#welcomeRecentEmpty {
+    color: #5C6773;
+    font-size: 12px;
 }
 QFrame#welcomeCard {
     background-color: #FFFFFF;
@@ -536,9 +584,8 @@ QCheckBox::indicator:hover, QRadioButton::indicator:hover {
 /* ── 停靠窗口 ── */
 QDockWidget {
     color: #1F2933;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: bold;
-    titlebar-close-icon: none;
 }
 QDockWidget::title {
     background-color: #F5F6F7;

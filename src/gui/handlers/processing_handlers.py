@@ -110,6 +110,7 @@ class ProcessingMixin:
                 return
             self._noise_applied = False
             self.echogram.set_data(squeeze_sv(self._ds_Sv["Sv"].values))
+            self._set_canvas_has_data(True)
             self._mark_results_stale("noise", "bottom", "schools", "integration", "real_sed")
 
     def _apply_noise_params(self, automatic=True):
@@ -157,9 +158,11 @@ class ProcessingMixin:
             if sv_display.ndim == 3:
                 sv_display = sv_display[0]
             self.echogram.set_data(sv_display)
+            self._set_canvas_has_data(True)
             self.statusbar.set_status(T("msg_noise_removed"))
         else:
             self.echogram.set_data(sv_raw)
+            self._set_canvas_has_data(True)
             self.statusbar.set_status(T("msg_noise_removed"))
 
         # 恢复手动编辑的底线（set_data 不清除底线，但重新渲染可能需要恢复）

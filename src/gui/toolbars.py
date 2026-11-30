@@ -55,7 +55,7 @@ class StandardToolBar(QToolBar):
     def _act(self, text, signal, icon_name, shortcut=None):
         a = QAction(text, self)
         a.setIcon(icon(icon_name))
-        a.setToolTip(text)
+        a.setToolTip(f"{text} ({shortcut})" if shortcut else text)
         a.setStatusTip(text)
         if shortcut:
             a.setShortcut(shortcut)
@@ -107,12 +107,6 @@ class EchogramToolBar(QToolBar):
         self.addAction(self._act(T("toolbar_fit"), self.fit_view_clicked, "fit"))
 
         self.addSeparator()
-
-        # ─── 文件翻页 ───
-        self.addAction(self._act(T("toolbar_prev"), self.prev_file_clicked, "prev"))
-        self.addAction(self._act(T("toolbar_next"), self.next_file_clicked, "next"))
-
-        self.addSeparator()
         self.addWidget(self._label("编辑线段"))
         self.line_combo = QComboBox()
         self.line_combo.setMinimumWidth(130)
@@ -162,7 +156,7 @@ class EchogramToolBar(QToolBar):
     def _act(self, text, signal, icon_name, shortcut=None):
         a = QAction(text, self)
         a.setIcon(icon(icon_name))
-        a.setToolTip(text)
+        a.setToolTip(f"{text} ({shortcut})" if shortcut else text)
         a.setStatusTip(text)
         if shortcut:
             a.setShortcut(shortcut)

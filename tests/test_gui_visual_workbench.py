@@ -9,7 +9,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication, QLabel, QGroupBox
 
 
@@ -51,6 +51,10 @@ def test_workbench_toolbar_labels_project_actions(qapp):
         assert all(not action.icon().isNull() for action in standard.actions() if not action.isSeparator())
         assert not echogram.pan_button.icon().isNull()
         assert echogram.pan_button.text() == ""
+        action_texts = [action.text() for action in echogram.actions()]
+        assert "< 上一个" not in action_texts
+        assert "下一个 >" not in action_texts
+        assert sum(action.isSeparator() for action in echogram.actions()) == 2
     finally:
         standard.close()
         echogram.close()
@@ -117,15 +121,17 @@ def test_pan_mode_sets_open_hand_before_drag(qapp):
 
 
 def test_main_window_uses_document_style_workspace_chrome(qapp):
-    """主窗口应具备参考图所示的文件标签和无标题 Dock 工作台边框。"""
+    """Dock 标题栏提供可见关闭入口，视图菜单保留显隐切换。"""
     from src.gui.main_window import MainWindow
 
     window = MainWindow()
     try:
         assert window.view_tabs.documentMode()
-        assert window.dock_left.titleBarWidget() is not None
-        assert window.dock_right.titleBarWidget() is not None
-        assert window.dock_bottom.titleBarWidget() is not None
+        assert window.dock_left.titleBarWidget() is None
+        assert window.dock_right.titleBarWidget() is None
+        assert window.dock_bottom.titleBarWidget() is None
+        assert window.dock_left.windowTitle() == "文件与图层"
+        assert not window.dock_bottom.isVisible()
     finally:
         window.close()
 
@@ -195,5 +201,174 @@ def test_file_info_uses_frequency_and_sections_toggle(qapp):
         assert panel.file_info.row_freq.lbl_value.text() == "200 kHz"
         panel.show_task("file_info")
         assert panel._tabs.currentIndex() == 4
+    finally:
+        panel.close()
+
+
+def test_focus_mode_restores_panel_visibility_and_sizes(qapp):
+    from src.gui.main_window import MainWindow
+
+    window = MainWindow()
+    try:
+        window.show()
+        qapp.processEvents()
+        window.resizeDocks([window.dock_left], [275], Qt.Horizontal)
+        window.resizeDocks([window.dock_right], [330], Qt.Horizontal)
+        qapp.processEvents()
+        before_visible = [dock.isVisible() for dock in (
+            window.dock_left, window.dock_right, window.dock_bottom
+        )]
+        before_widths = [window.dock_left.width(), window.dock_right.width()]
+
+        window._act_focus_echogram.setChecked(True)
+        assert not any(dock.isVisible() for dock in (
+            window.dock_left, window.dock_right, window.dock_bottom
+        ))
+        window._act_focus_echogram.setChecked(False)
+        qapp.processEvents()
+
+        assert [dock.isVisible() for dock in (
+            window.dock_left, window.dock_right, window.dock_bottom
+        )] == before_visible
+        assert [window.dock_left.width(), window.dock_right.width()] == before_widths
+    finally:
+        window.close()
+
+
+def test_first_region_opens_bottom_panel_once(qapp):
+    from src.gui.main_window import MainWindow
+
+    window = MainWindow()
+    try:
+        window.show()
+        qapp.processEvents()
+        assert not window.dock_bottom.isVisible()
+        window.region_table.add_region("Area 1", "Test", "0-10", "2-8", 4.0, -52.0)
+        assert window.dock_bottom.isVisible()
+        window.dock_bottom.hide()
+        window.region_table.add_region("Area 2", "Test", "10-20", "2-8", 4.0, -53.0)
+        window._refresh_workbench()
+        assert not window.dock_bottom.isVisible()
+    finally:
+        window.close()
+
+
+def test_window_layout_state_round_trips_with_settings(qapp, tmp_path):
+    from src.gui.main_window import MainWindow
+
+    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat)
+    first = MainWindow()
+    try:
+        first._ui_settings = settings
+        first._ui_persistence_enabled = True
+        first.show()
+        qapp.processEvents()
+        first.dock_right.hide()
+        first.dock_bottom.show()
+        first.resizeDocks([first.dock_left], [270], Qt.Horizontal)
+        first._save_ui_state()
+
+        second = MainWindow()
+        try:
+            second._ui_settings = settings
+            second._ui_persistence_enabled = True
+            second.show()
+            second._restore_ui_state()
+            qapp.processEvents()
+            assert second.dock_right.isHidden()
+            assert not second.dock_bottom.isHidden()
+            assert second.dock_left.width() == first.dock_left.width()
+        finally:
+            second.close()
+    finally:
+        first.close()
+
+
+def test_reset_default_layout_preserves_task_parameters(qapp, tmp_path):
+    from src.gui.main_window import MainWindow
+
+    settings = QSettings(str(tmp_path / "reset.ini"), QSettings.IniFormat)
+    settings.setValue("ui/windowState", b"previous layout")
+    window = MainWindow()
+    try:
+        window._ui_settings = settings
+        window.show()
+        window.property_panel.processing.spin_surface.setValue(3.5)
+        window.dock_left.hide()
+        window.dock_right.hide()
+        window.dock_bottom.show()
+        window._reset_default_layout()
+
+        assert window.dock_left.isVisible()
+        assert window.dock_right.isVisible()
+        assert window.dock_bottom.isHidden()
+        assert window.property_panel.processing.spin_surface.value() == 3.5
+        assert not settings.contains("ui/windowState")
+    finally:
+        window.close()
+
+
+def test_reset_default_layout_restores_moved_dock_areas(qapp, tmp_path):
+    from src.gui.main_window import MainWindow
+
+    settings = QSettings(str(tmp_path / "reset-moved.ini"), QSettings.IniFormat)
+    window = MainWindow()
+    try:
+        window._ui_settings = settings
+        window.addDockWidget(Qt.RightDockWidgetArea, window.dock_left)
+        window.addDockWidget(Qt.LeftDockWidgetArea, window.dock_right)
+        window.dock_bottom.setFloating(True)
+        window._reset_default_layout()
+
+        assert window.dockWidgetArea(window.dock_left) == Qt.LeftDockWidgetArea
+        assert window.dockWidgetArea(window.dock_right) == Qt.RightDockWidgetArea
+        assert window.dockWidgetArea(window.dock_bottom) == Qt.BottomDockWidgetArea
+        assert not window.dock_bottom.isFloating()
+    finally:
+        window.close()
+        assert not settings.contains("ui/windowGeometry")
+
+
+def test_empty_canvas_and_integration_single_entry(qapp):
+    import pandas as pd
+    from src.gui.main_window import MainWindow
+
+    window = MainWindow()
+    try:
+        assert not window._canvas_empty.isHidden()
+        window.show()
+        qapp.processEvents()
+        assert window._canvas_empty.height() < 300
+        window._set_canvas_has_data(True)
+        assert window._canvas_empty.isHidden()
+        window._set_canvas_has_data(False)
+        assert not window._canvas_empty.isHidden()
+
+        panel = window.property_panel
+        panel.update_integration_preview(pd.DataFrame({"esu_id": [1], "abc": [12.0]}))
+        assert not panel.ei_result_table.isHidden()
+        assert panel.stats.findChild(QLabel, "integrationSummary") is not None
+        assert not any(table.objectName() == "integrationPreview"
+                       for table in panel.stats.findChildren(type(panel.ei_result_table)))
+        panel.stats.integration_button.click()
+        assert panel._tabs.currentIndex() == 1
+    finally:
+        window.close()
+
+
+def test_advanced_school_parameters_collapse_without_losing_values(qapp):
+    from src.gui.property_panel import PropertyPanel
+
+    panel = PropertyPanel()
+    try:
+        panel.processing.combo_school_method.setCurrentText("advanced")
+        spin = panel.processing.spin_min_threshold
+        spin.setValue(-47.0)
+        assert panel.processing.school_advanced_body.isHidden()
+        panel.processing.school_advanced_button.click()
+        assert not panel.processing.school_advanced_body.isHidden()
+        panel.processing.school_advanced_button.click()
+        assert panel.processing.school_advanced_body.isHidden()
+        assert spin.value() == -47.0
     finally:
         panel.close()

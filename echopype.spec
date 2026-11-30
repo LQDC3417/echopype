@@ -12,7 +12,10 @@ ROOT = Path(SPECPATH)
 # 需要打包的数据文件
 datas = [
     (str(ROOT / "configs"), "configs"),
-    (str(ROOT / "docs"), "docs"),
+    # 只打包面向用户的文档；研究记录、计划和证据不进入安装包。
+    (str(ROOT / "README.md"), "."),
+    (str(ROOT / "docs" / "user-guide.md"), "docs"),
+    (str(ROOT / "docs" / "test-manual.md"), "docs"),
     (str(ROOT / "src" / "gui" / "assets"), "src/gui/assets"),
 ]
 

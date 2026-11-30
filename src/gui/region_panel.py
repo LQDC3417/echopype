@@ -24,6 +24,7 @@ class RegionTableWidget(QTableWidget):
     region_selected = Signal(int)   # region_id
     region_deleted = Signal(int)
     region_export = Signal(int)
+    region_added = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -47,6 +48,7 @@ class RegionTableWidget(QTableWidget):
                    ping_range: str, depth_range: str,
                    area: float, mean_sv: float) -> int:
         """添加区域到表格，返回 region_id"""
+        was_empty = self.rowCount() == 0
         rid = self._next_id
         self._next_id += 1
         row = self.rowCount()
@@ -55,6 +57,8 @@ class RegionTableWidget(QTableWidget):
                 depth_range, f"{area:.1f}", f"{mean_sv:.1f}"]
         for col, val in enumerate(vals):
             self.setItem(row, col, QTableWidgetItem(val))
+        if was_empty:
+            self.region_added.emit()
         return rid
 
     def remove_region(self, region_id: int):
@@ -98,6 +102,7 @@ class RegionBrowserWidget(QWidget):
     region_selected = Signal(int)
     region_deleted = Signal(int)
     region_export = Signal(int)
+    region_added = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -123,6 +128,7 @@ class RegionBrowserWidget(QWidget):
         self.table.region_selected.connect(self.region_selected)
         self.table.region_deleted.connect(self.region_deleted)
         self.table.region_export.connect(self.region_export)
+        self.table.region_added.connect(self.region_added)
         layout.addWidget(self.table, 1)
 
     def _select_prev(self):

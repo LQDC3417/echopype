@@ -139,7 +139,8 @@ class TestIntegrate:
     def test_with_threshold(self, mock_ds_Sv):
         grid = create_integration_grid(mock_ds_Sv, esu_type=ESUType.PINGS, esu_size=100, layer_width=10.0)
         result = integrate(mock_ds_Sv, grid, min_threshold=-60, max_threshold=-10)
-        assert np.any(result.n_excluded > 0)
+        assert np.all(result.n_excluded == 0)
+        assert np.all(result.n_good == result.n_total)
 
     def test_with_bottom(self, mock_ds_Sv):
         grid = create_integration_grid(mock_ds_Sv, esu_type=ESUType.PINGS, esu_size=100, layer_width=10.0)
@@ -236,7 +237,7 @@ def test_integration_averages_linear_sv_and_per_ping_abc(with_bottom):
                             "echo_range": ("range_sample", [1., 2.])})
     grid = create_integration_grid(ds, esu_size=4, layer_width=3., max_depth_m=3.)
     result = integrate(ds, grid, bottom_depth_m=np.full(4, 3.) if with_bottom else None)
-    assert result.abc[0, 0] == pytest.approx(4 * np.pi * (1e-4 + 1e-6))
+    assert result.abc[0, 0] == pytest.approx(1e-4 + 1e-6)
     assert result.mean_Sv[0, 0] == pytest.approx(10 * np.log10((1e-4 + 1e-6) / 2))
 
 
@@ -250,7 +251,7 @@ def test_integration_abc_excludes_pings_without_valid_samples():
     result = integrate(ds, grid)
 
     assert result.n_good[0, 0] == 1
-    assert result.abc[0, 0] == pytest.approx(4 * np.pi * 1e-4)
+    assert result.abc[0, 0] == pytest.approx(1e-4)
 
 
 def test_integration_includes_sample_at_maximum_depth():
@@ -262,7 +263,7 @@ def test_integration_includes_sample_at_maximum_depth():
     result = integrate(ds, grid)
 
     assert result.n_good[0, 0] == 2
-    assert result.abc[0, 0] == pytest.approx(4 * np.pi * (1e-4 + 1e-6))
+    assert result.abc[0, 0] == pytest.approx(1e-4 + 1e-6)
 
 
 def test_distance_grid_preserves_channel_gps_pings(mock_ds_Sv):
@@ -292,3 +293,50 @@ def test_integration_layers_use_each_ping_depth():
     grid = create_integration_grid(ds, esu_size=2, layer_width=5., max_depth_m=15.)
     result = integrate(ds, grid, bottom_depth_m=np.array([1.5, 11.5]))
     np.testing.assert_array_equal(result.n_good, [[1, 0, 1]])
+
+
+@pytest.mark.parametrize(
+    "values, expected_mean, expected_abc, expected_good",
+    [
+        ([[-80., -30.]], 10 * np.log10(0.001 / 2), 0.001, 2),
+        ([[-80., -80.], [-40., -40.]], 10 * np.log10(0.0002 / 4), 0.0001, 4),
+        ([[-80., -80.]], -999., 0., 2),
+        ([[np.nan, np.nan]], np.nan, np.nan, 0),
+        ([[-70., -20.]], 10 * np.log10((1e-7 + 0.01) / 2), 0.0100001, 2),
+        ([[-80., -10.]], -999., 0., 1),
+    ],
+)
+def test_echoview_minimum_threshold_is_zero_not_no_data(
+    values, expected_mean, expected_abc, expected_good,
+):
+    # 官方定义：低阈值置零仍占分母；高阈值沿用 No data；真正缺测不占分母。
+    ds = xr.Dataset(
+        {"Sv": (("ping_time", "range_sample"), values)},
+        coords={"ping_time": range(len(values)), "range_sample": [0, 1],
+                "echo_range": ("range_sample", [1., 2.])},
+    )
+    original = ds.copy(deep=True)
+    grid = create_integration_grid(ds, esu_size=len(values), layer_width=3., max_depth_m=3.)
+    result = integrate(ds, grid, min_threshold=-70., max_threshold=-20.)
+    np.testing.assert_allclose(result.mean_Sv[0, 0], expected_mean, equal_nan=True)
+    np.testing.assert_allclose(result.abc[0, 0], expected_abc, equal_nan=True)
+    np.testing.assert_allclose(result.density_ind_ha[0, 0], expected_abc * 1e7, equal_nan=True)
+    assert result.n_good[0, 0] == expected_good
+    assert result.n_excluded[0, 0] == 2 * len(values) - expected_good
+    if values == [[-80., -30.]]:
+        assert result.min_Sv[0, 0] == result.max_Sv[0, 0] == -30.
+    xr.testing.assert_identical(ds, original)
+
+
+def test_threshold_zero_cells_remain_in_global_mean():
+    ds = xr.Dataset(
+        {"Sv": (("ping_time", "range_sample"), [[-80., -80.], [-40., -40.]])},
+        coords={"ping_time": [0, 1], "range_sample": [0, 1],
+                "echo_range": ("range_sample", [1., 2.])},
+    )
+    grid = create_integration_grid(ds, esu_size=1, layer_width=3., max_depth_m=3.)
+    result = integrate(ds, grid)
+    summary = integration_statistics_summary(result)
+    assert summary["total_good_samples"] == 4
+    assert summary["mean_Sv_global"] == pytest.approx(10 * np.log10(1e-4 / 2))
+    assert result.min_Sv[0, 0] == result.max_Sv[0, 0] == -999.
