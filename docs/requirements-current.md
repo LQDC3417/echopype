@@ -9,7 +9,7 @@
 | 项目名称 | Fish Acoustics / echopype 声学数据处理系统 |
 | 文档类型 | 当前实现需求文档（Reverse-engineered Requirements） |
 | 依据 | `src/`、`tests/`、`README.md` |
-| 当前日期 | 2026-09-26 |
+| 最近局部核对 | 2026-11-30；完整封版状态见[审查报告](review-2026-11-30.md) |
 | 主要入口 | PySide6 GUI |
 | 核心依赖 | echopype、xarray、NumPy、PySide6、PyOpenGL、pandas |
 
@@ -19,7 +19,7 @@
 
 系统用于导入 EK80 等水声探测数据，生成并查看 Echogram，完成 Sv 计算、噪声处理、底部检测、鱼群识别、回声积分、密度估算和结果导出。
 
-当前产品工作流是 GUI 交互式分析：用户通过项目、配置、处理菜单和 Echogram 界面完成数据分析。仓库不再提供 CLI。
+当前产品工作流是 GUI 交互式分析：用户通过项目、配置、任务页和 Echogram 界面完成数据分析。另有 `scripts/` 下的专项基准导出与对照命令，不提供完整的用户 CLI 工作流。
 
 ## 3. 系统边界与技术架构
 
@@ -110,7 +110,7 @@ compute_Sv → xr.Dataset(Sv, depth, echo_range, GPS)
 系统应：
 
 - 自动检测 waveform mode：`CW` 或 `BB`。
-- 自动检测 encode mode：`complex` 或 `power`。
+- EK80 按首个波束组的 `waveform_encode_descr` 选择 `complex` 或 `power`，Sv 与 TS 共用同一判定。`beam_type` 描述换能器几何，不能用来判断回波编码。固定 RAW 复算范围见[方程回归](../tests/test_ek80_cw_equation.py)；对照边界见[审查报告](review-2026-11-30.md)。
 - 调用 echopype 的 `compute_Sv()`。
 - 生成 Sv 数据集。
 - 使用 `add_depth()` 计算深度，并尽可能使用 Platform vertical offset。
@@ -200,6 +200,14 @@ compute_Sv → xr.Dataset(Sv, depth, echo_range, GPS)
 - ping 或距离区间。
 - 深度层范围。
 - `density_ind_ha` 等密度指标。
+
+2026-11-05 积分口径修订：`ABC = ∫sv dz`，不包含 `4π`；密度按
+`ABC / 10^(TS/10) × 10000` 换算。低于最小阈值的样本贡献线性零，仍计入
+有效样本与均值分母；高于最大阈值的样本按 No data 排除。纯零散射单元的
+`mean_Sv` 用 `-999 dB` 表示，ABC 和密度为零；全缺测单元保留 NaN。
+`min_Sv` 不包含阈值置零样本。旧 `.ep` 中未标注新口径的积分结果保留原值并标为过期，
+需要重新计算。此修订尚未通过 Echoview 15 实机导出对照，边界与全缺测 ping 的处理仍有差异待验收。
+公开回归见[积分测试](../tests/test_integration.py)和[密度测试](../tests/test_density.py)；后续步骤见[申报收工计划](superpowers/plans/2026-11-30-software-copyright-closeout.md)。
 
 ### FR-09 多频率与 transect 分析
 

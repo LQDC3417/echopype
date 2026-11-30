@@ -1,7 +1,9 @@
 ﻿# Echogram — 鱼类声学资源评估系统 用户指南
 
-**版本**: 2.1  
-**更新**: 2026-08-14
+**申报版本**: 待定（当前界面内置 `2.0`；Python 包元数据为 `0.1.0`，冻结前统一）
+**更新**: 2026-11-25
+
+> 2026-11-30 审查：本文尚含旧菜单、任务页和快捷键说明，未完成同版截图更新，暂不作为最终交存手册。具体差异与更新任务见[审查报告](review-2026-11-30.md)和[收工计划](superpowers/plans/2026-11-30-software-copyright-closeout.md)。
 
 ---
 
@@ -23,7 +25,7 @@
 
 | 项 | 要求 |
 |----|------|
-| Python | ≥ 3.10 |
+| Python | ≥ 3.11，< 3.14 |
 | 操作系统 | Windows 10/11, Linux, macOS |
 | 显卡 | 支持 OpenGL 3.0+ |
 
@@ -50,14 +52,14 @@ python -c "from PySide6.QtWidgets import QApplication; print('PySide6 OK')"
 ### 核心依赖
 
 ```
-echopype>=0.8.0       # 声学数据处理
-xarray>=2023.1        # 多维数据
-numpy>=1.24           # 数值计算
-pandas>=2.0           # 表格数据
-PySide6>=6.5          # GUI 框架
-PyOpenGL>=3.1         # OpenGL 渲染
-matplotlib>=3.7       # 颜色映射
-pyyaml>=6.0           # 配置文件
+echopype>=0.11.0,<0.12  # 声学数据处理
+xarray                  # 多维数据
+numpy                   # 数值计算
+pandas                  # 表格数据
+PySide6>=6.6.0          # GUI 框架
+PyOpenGL>=3.1.7         # OpenGL 渲染
+matplotlib              # 颜色映射
+pyyaml                  # 配置文件
 ```
 
 ---
@@ -227,10 +229,11 @@ python -m src.app
 | 快捷键 | 功能 |
 |--------|------|
 | Ctrl+I | 导入 Raw 文件 |
-| Ctrl+O | 打开配置文件 |
+| Ctrl+N | 新建项目（导入 RAW） |
+| Ctrl+O | 打开 `.ep` 项目 |
+| Ctrl+S | 保存 `.ep` 项目 |
 | Ctrl+Shift+S | 保存配置 |
 | Ctrl+E | 导出结果 |
-| Ctrl+B | 批量处理 |
 | Ctrl+Q | 退出 |
 
 ### 处理操作
@@ -315,7 +318,9 @@ output:
 
 ### 配置文件操作
 
-- **打开配置**：文件 → 打开配置文件 (Ctrl+O)
+- **打开项目**：文件 → 打开项目 (Ctrl+O)
+- **保存项目**：文件 → 保存项目 (Ctrl+S)
+- **打开配置**：文件 → 打开配置文件（无默认快捷键）
 - **保存配置**：文件 → 保存配置 (Ctrl+Shift+S)
 - **默认配置**：`configs/example.yaml`
 
