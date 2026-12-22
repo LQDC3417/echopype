@@ -15,7 +15,38 @@ from src.gui.main_window import MainWindow
 from src.gui.theme import LIGHT_THEME
 
 
+def _smoke_test(raw_path: str, report_path: str) -> int:
+    """发布自检：不启动 GUI，用真实 RAW 跑通导入 → Sv，结果写入报告文件。
+
+    用法：Echogram.exe --smoke-test <file.raw> <report.txt>
+    """
+    import traceback
+    from pathlib import Path
+
+    lines = [f"Echogram {__version__} smoke test", f"raw: {raw_path}"]
+    code = 1
+    try:
+        from src.core.acoustic import open_single_file, process_single_file
+        from src.core.utils import load_config
+
+        root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+        config = load_config(root / "configs" / "example.yaml")
+        echodata = open_single_file(Path(raw_path), config)
+        ds_sv = process_single_file(echodata, config)
+        lines.append(f"Sv dims: {dict(ds_sv['Sv'].sizes)}")
+        lines.append("RESULT: OK")
+        code = 0
+    except Exception:
+        lines.append(traceback.format_exc())
+        lines.append("RESULT: FAIL")
+    Path(report_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return code
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--smoke-test":
+        sys.exit(_smoke_test(sys.argv[2], sys.argv[3]))
+
     # 高 DPI 适配
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough

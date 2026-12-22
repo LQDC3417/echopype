@@ -19,6 +19,17 @@ datas = [
     (str(ROOT / "src" / "gui" / "assets"), "src/gui/assets"),
 ]
 
+# echopype 运行时读取包内 YAML（如 echodata/convention/1.0.yml），必须随包分发；
+# 依赖 importlib.metadata 取版本号的包需要带上 dist-info。
+from PyInstaller.utils.hooks import collect_data_files, copy_metadata
+
+datas += collect_data_files("echopype")
+for _pkg in ("echopype", "xarray", "numpy", "pandas", "PySide6", "zarr", "netCDF4"):
+    try:
+        datas += copy_metadata(_pkg)
+    except Exception:
+        pass
+
 # 隐式导入（PyInstaller 可能漏掉的模块）
 hiddenimports = [
     "pickle",
@@ -85,7 +96,7 @@ a = Analysis(
     runtime_hooks=[],
     excludes=[
         "tkinter",
-        "unittest",
+        # unittest 不能排除：numpy.testing / scipy 运行时会导入
         "test",
         "setuptools",
         "pip",
