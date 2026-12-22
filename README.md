@@ -1,4 +1,4 @@
-﻿# Echogram GUI — 鱼类声学资源评估系统
+# Echogram GUI — 鱼类声学资源评估系统
 
 基于 [echopype](https://github.com/OSOceanAcoustics/echopype) 构建的专业鱼类声学数据处理 GUI，提供 Echoview 风格的交互式回波图分析。
 
@@ -32,7 +32,13 @@
 | 分析区域限定 | 表线/底线裁剪，所有分析在区域内生效 |
 | 蓝白色主题 | 专业清爽的 UI 配色 |
 
-## 安装
+## 下载（Windows 绿色版）
+
+当前版本 **2.0.0**。从 [Releases](https://github.com/LQDC3417/echopype/releases) 下载 `Echogram-2.0.0-win64.zip`，解压后运行 `Echogram\Echogram.exe`，无需安装 Python。更新内容见 [发布说明](docs/release-notes-2.0.0.md)。
+
+打包方法（开发者）：`python -m PyInstaller --noconfirm --clean echopype.spec`；打包后可用 `dist\Echogram\Echogram.exe --smoke-test <file.raw> <report.txt>` 自检。
+
+## 安装（源码运行）
 
 ### 环境要求
 
