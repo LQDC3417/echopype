@@ -153,25 +153,124 @@ class InteractionMixin:
             self._mark_results_stale("noise", "bottom", "schools", "integration", "real_sed")
         self._apply_noise_params(automatic=getattr(self, "_noise_enabled", None) is True)
 
+    def _on_line_undo_recorded(self, line_id: str, snapshot) -> None:
+        """同步渲染器记录的线段撤销快照到当前通道历史。"""
+        action = f"line:{line_id}"
+        self._undo_stack.append((action, np.asarray(snapshot, dtype=np.float32).copy()))
+        echogram = getattr(self, "echogram", None)
+        max_steps = getattr(echogram, "_max_undo_steps", 50)
+        matching = [i for i, (act, _data) in enumerate(self._undo_stack) if act == action]
+        while len(matching) > max_steps:
+            self._undo_stack.pop(matching.pop(0))
+        self._redo_stack.clear()
+        if echogram is not None and hasattr(echogram, "_line_redo_stacks"):
+            echogram._line_redo_stacks.clear()
+
+    def _on_renderer_line_undone(self, line_id: str, redo_snapshot) -> None:
+        """渲染器快捷键或右键撤销后，同步主窗口撤销/重做栈。"""
+        action = f"line:{line_id}"
+        for idx in range(len(self._undo_stack) - 1, -1, -1):
+            if self._undo_stack[idx][0] == action:
+                self._undo_stack.pop(idx)
+                break
+        self._redo_stack.append((action, np.asarray(redo_snapshot, dtype=np.float32).copy()))
+        self.statusbar.set_status(T("undo"))
+
+    def _on_renderer_line_redone(self, line_id: str, undo_snapshot) -> None:
+        """渲染器快捷键或右键重做后，同步主窗口撤销/重做栈。"""
+        action = f"line:{line_id}"
+        for idx in range(len(self._redo_stack) - 1, -1, -1):
+            if self._redo_stack[idx][0] == action:
+                self._redo_stack.pop(idx)
+                break
+        self._undo_stack.append((action, np.asarray(undo_snapshot, dtype=np.float32).copy()))
+        self.statusbar.set_status(T("redo"))
+
     def _undo(self):
-        if not self._undo_stack:
-            return
-        action_type, data = self._undo_stack.pop()
-        if action_type == "noise_mask":
-            current = self._noise_mask_manual.copy() if self._noise_mask_manual is not None else None
-            self._redo_stack.append(("noise_mask", current))
-            InteractionMixin._restore_noise_mask(self, data)
-            self.statusbar.set_status(T("undo"))
+        had_stack = bool(self._undo_stack)
+        echogram = getattr(self, "echogram", None)
+        while self._undo_stack:
+            action_type, data = self._undo_stack.pop()
+            if action_type == "noise_mask":
+                current = (
+                    self._noise_mask_manual.copy()
+                    if self._noise_mask_manual is not None
+                    else None
+                )
+                self._redo_stack.append(("noise_mask", current))
+                InteractionMixin._restore_noise_mask(self, data)
+                self.statusbar.set_status(T("undo"))
+                return
+            if isinstance(action_type, str) and action_type.startswith("line:"):
+                line_id = action_type.split(":", 1)[1]
+                current = (
+                    echogram.get_lines().get(line_id)
+                    if echogram is not None and hasattr(echogram, "get_lines")
+                    else None
+                )
+                if echogram is not None and hasattr(echogram, "_undo_line"):
+                    if echogram._undo_line(line_id=line_id, _notify=False):
+                        self._redo_stack.append(
+                            (action_type, current.copy() if current is not None else None)
+                        )
+                        self.statusbar.set_status(T("undo"))
+                        return
+        if not had_stack and echogram is not None and hasattr(echogram, "_undo_line"):
+            active_id = getattr(echogram, "_active_line_id", None)
+            current = (
+                echogram.get_lines().get(active_id)
+                if active_id is not None and hasattr(echogram, "get_lines")
+                else None
+            )
+            if echogram._undo_line(_notify=False):
+                if active_id is not None:
+                    self._redo_stack.append(
+                        (f"line:{active_id}", current.copy() if current is not None else None)
+                    )
+                self.statusbar.set_status(T("undo"))
 
     def _redo(self):
-        if not self._redo_stack:
-            return
-        action_type, data = self._redo_stack.pop()
-        if action_type == "noise_mask":
-            current = self._noise_mask_manual.copy() if self._noise_mask_manual is not None else None
-            self._undo_stack.append(("noise_mask", current))
-            InteractionMixin._restore_noise_mask(self, data)
-            self.statusbar.set_status(T("redo"))
+        had_stack = bool(self._redo_stack)
+        echogram = getattr(self, "echogram", None)
+        while self._redo_stack:
+            action_type, data = self._redo_stack.pop()
+            if action_type == "noise_mask":
+                current = (
+                    self._noise_mask_manual.copy()
+                    if self._noise_mask_manual is not None
+                    else None
+                )
+                self._undo_stack.append(("noise_mask", current))
+                InteractionMixin._restore_noise_mask(self, data)
+                self.statusbar.set_status(T("redo"))
+                return
+            if isinstance(action_type, str) and action_type.startswith("line:"):
+                line_id = action_type.split(":", 1)[1]
+                current = (
+                    echogram.get_lines().get(line_id)
+                    if echogram is not None and hasattr(echogram, "get_lines")
+                    else None
+                )
+                if echogram is not None and hasattr(echogram, "_redo_line"):
+                    if echogram._redo_line(line_id=line_id, _notify=False):
+                        self._undo_stack.append(
+                            (action_type, current.copy() if current is not None else None)
+                        )
+                        self.statusbar.set_status(T("redo"))
+                        return
+        if not had_stack and echogram is not None and hasattr(echogram, "_redo_line"):
+            active_id = getattr(echogram, "_active_line_id", None)
+            current = (
+                echogram.get_lines().get(active_id)
+                if active_id is not None and hasattr(echogram, "get_lines")
+                else None
+            )
+            if echogram._redo_line(_notify=False):
+                if active_id is not None:
+                    self._undo_stack.append(
+                        (f"line:{active_id}", current.copy() if current is not None else None)
+                    )
+                self.statusbar.set_status(T("redo"))
 
     # ═══════════════════════════════════════════════════════
     # 视图
@@ -192,6 +291,8 @@ class InteractionMixin:
         self.statusbar.set_status(T("msg_noise_cleared"))
 
     def _clear_schools(self):
+        if self._schools_mask is None and self._schools_df is None:
+            return
         self._schools_mask = None
         self._schools_df = None
         self.echogram.set_school_mask(None)

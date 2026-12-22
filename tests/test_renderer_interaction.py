@@ -167,3 +167,117 @@ def test_active_line_edit_and_undo_are_isolated_per_line(qapp):
         np.testing.assert_allclose(renderer.get_lines()["second"], np.full(6, 10.0))
     finally:
         renderer.close()
+
+
+def test_line_history_rejects_mismatched_lengths_after_data_change(qapp):
+    from src.viz.opengl_renderer import EchogramRenderer
+
+    renderer = EchogramRenderer()
+    try:
+        renderer.set_data(np.zeros((6, 20), dtype=np.float32))
+        renderer.set_lines({"bottom": np.full(6, 5.0)})
+        renderer.set_active_line("bottom")
+        renderer._enable_smoothing = False
+        renderer._save_line_undo()
+        renderer._bottom_draw_points = [(1.0, 8.0), (4.0, 9.0)]
+        renderer._apply_drawn_segment()
+        assert renderer._line_undo_stacks.get("bottom")
+
+        # 替换成不同长度的数据与同名线后，旧快照不得应用或越界
+        renderer.set_data(np.zeros((4, 20), dtype=np.float32))
+        renderer.set_lines({"bottom": np.full(4, 12.0)})
+        assert renderer._undo_line() is False
+        assert renderer._redo_line() is False
+        np.testing.assert_allclose(renderer.get_lines()["bottom"], np.full(4, 12.0))
+        assert not renderer._line_undo_stacks.get("bottom")
+
+        # set_line_history 同样过滤掉长度不匹配的记录
+        renderer.set_line_history(
+            {"bottom": [np.full(6, 1.0), np.full(4, 3.0)]},
+            {"bottom": [np.full(6, 2.0)]},
+        )
+        assert len(renderer._line_undo_stacks["bottom"]) == 1
+        assert "bottom" not in renderer._line_redo_stacks
+    finally:
+        renderer.close()
+
+
+def test_draw_bottom_click_and_escape_do_not_create_ghost_undo_entries(qapp):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QKeyEvent, QMouseEvent
+
+    from src.gui.toolbars import MouseMode
+    from src.viz.opengl_renderer import EchogramRenderer
+
+    renderer = EchogramRenderer()
+    recorded = []
+    renderer.line_undo_recorded.connect(lambda lid, snap: recorded.append((lid, snap.copy())))
+    try:
+        renderer.resize(400, 300)
+        renderer.set_data(np.zeros((10, 20), dtype=np.float32))
+        renderer.set_lines({"bottom": np.full(10, 6.0)})
+        renderer.set_active_line("bottom")
+        renderer.set_mouse_mode(MouseMode.DRAW_BOTTOM.value)
+        renderer._enable_smoothing = False
+
+        # 单点点击并释放：不足 2 个点，不应压栈
+        pos = QPointF(100.0, 100.0)
+        renderer.mousePressEvent(
+            QMouseEvent(QEvent.Type.MouseButtonPress, pos, pos, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        renderer.mouseReleaseEvent(
+            QMouseEvent(QEvent.Type.MouseButtonRelease, pos, pos, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        )
+        assert not renderer._line_undo_stacks.get("bottom")
+        assert recorded == []
+
+        # 按下后按 Escape 取消绘制，也不应压栈
+        renderer.mousePressEvent(
+            QMouseEvent(QEvent.Type.MouseButtonPress, pos, pos, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        renderer.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        assert renderer._pending_stroke_undo is False
+        assert not renderer._line_undo_stacks.get("bottom")
+        assert recorded == []
+    finally:
+        renderer.close()
+
+
+def test_context_menu_undo_redo_respects_active_line_history(qapp, monkeypatch):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QMenu
+
+    from src.gui.toolbars import MouseMode
+    from src.viz.opengl_renderer import EchogramRenderer
+
+    captured = []
+
+    def fake_exec(self, _pos):
+        captured.append([act.text() for act in self.actions() if act.text()])
+        return None
+
+    monkeypatch.setattr(QMenu, "exec_", fake_exec)
+    renderer = EchogramRenderer()
+    try:
+        renderer.resize(400, 300)
+        renderer.set_data(np.zeros((8, 20), dtype=np.float32))
+        renderer.set_lines({"bottom": np.full(8, 5.0)})
+        renderer.set_active_line("bottom")
+        renderer.set_mouse_mode(MouseMode.DRAW_BOTTOM.value)
+        renderer._enable_smoothing = False
+
+        renderer._show_context_menu(QPoint(100, 100))
+        assert not any("撤销" in text for text in captured[-1])
+        assert not any("重做" in text for text in captured[-1])
+
+        renderer._save_line_undo()
+        renderer._bottom_draw_points = [(1.0, 9.0), (5.0, 9.0)]
+        renderer._apply_drawn_segment()
+        renderer._show_context_menu(QPoint(100, 100))
+        assert any("撤销" in text for text in captured[-1])
+
+        assert renderer._undo_line() is True
+        renderer._show_context_menu(QPoint(100, 100))
+        assert any("重做" in text for text in captured[-1])
+    finally:
+        renderer.close()

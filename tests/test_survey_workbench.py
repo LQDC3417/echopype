@@ -163,3 +163,142 @@ def test_old_project_mask_on_different_merge_grid_keeps_current_project(qapp):
         assert window._ds_Sv is before
     finally:
         window.close()
+
+
+def test_cross_channel_line_undo_redo_is_isolated_across_all_entries_and_ep_reopen(qapp, tmp_path, monkeypatch):
+    import numpy as np
+    import pandas as pd
+    import xarray as xr
+    from PySide6.QtCore import QEvent, QPoint, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QMenu
+
+    from src.core.ep_project import EpProject
+    from src.gui.main_window import MainWindow
+    from src.gui.toolbars import MouseMode
+
+    captured_menus = []
+    monkeypatch.setattr(
+        QMenu,
+        "exec_",
+        lambda self, _pos: (captured_menus.append([a.text() for a in self.actions() if a.text()]), None)[1],
+    )
+
+    ping_times = pd.date_range("2026-01-01", periods=6, freq="s")
+    echo_range = np.linspace(0.0, 20.0, 21)
+    ds = xr.Dataset(
+        {"Sv": (("channel", "ping_time", "range_sample"), np.full((2, 6, 21), -50.0, dtype=np.float32))},
+        coords={
+            "channel": ["A", "B"],
+            "ping_time": ping_times,
+            "range_sample": np.arange(21),
+            "echo_range": ("range_sample", echo_range),
+        },
+    )
+    raw_file = tmp_path / "dual.raw"
+    raw_file.write_bytes(b"dual")
+
+    window = MainWindow()
+    try:
+        window._current_raw_files = [raw_file]
+        window._apply_sv_to_display(ds, ds.Sv.values)
+        window.echogram.resize(400, 300)
+        window.echogram._enable_smoothing = False
+        window.echogram.set_mouse_mode(MouseMode.DRAW_BOTTOM.value)
+
+        # 通道 A：初始化三条同名线并各自编辑一次
+        window.line_manager.set_line_data("surface", np.full(6, 2.0), ping_times, kind="manual")
+        window.line_manager.set_line_data("bottom", np.full(6, 10.0), ping_times, kind="manual")
+        window.line_manager.add_line("line_2", "Custom", reference_id="zero", offset_m=0.0)
+        window.line_manager.set_line_data("line_2", np.full(6, 6.0), ping_times, kind="manual")
+        window._sync_lines_to_renderer()
+        a_before = {lid: window.echogram.get_lines()[lid].copy() for lid in ("surface", "bottom", "line_2")}
+
+        a_edited = {}
+        for lid, draw_y in (("surface", 4.0), ("bottom", 14.0), ("line_2", 8.0)):
+            window._select_active_line(lid)
+            window.echogram._save_line_undo()
+            window.echogram._bottom_draw_points = [(0.0, draw_y), (5.0, draw_y)]
+            window.echogram._apply_drawn_segment()
+            a_edited[lid] = window.echogram.get_lines()[lid].copy()
+        assert len(window._undo_stack) == 3
+
+        # 切换到通道 B，建立同名三条线（不同值）
+        window._activate_channel("B")
+        assert window._undo_stack == []
+        assert window._redo_stack == []
+        assert window.echogram._line_undo_stacks == {}
+        assert window.echogram._line_redo_stacks == {}
+
+        window.line_manager.set_line_data("surface", np.full(6, 3.0), ping_times, kind="manual")
+        window.line_manager.set_line_data("bottom", np.full(6, 12.0), ping_times, kind="manual")
+        window.line_manager.add_line("line_2", "Custom", reference_id="zero", offset_m=0.0)
+        window.line_manager.set_line_data("line_2", np.full(6, 7.0), ping_times, kind="manual")
+        window._sync_lines_to_renderer()
+        b_expected = {lid: window.echogram.get_lines()[lid].copy() for lid in ("surface", "bottom", "line_2")}
+
+        # 分别通过三种撤销/重做入口测试：B 绝不得被 A 的历史污染
+        for lid in ("surface", "bottom", "line_2"):
+            window._select_active_line(lid)
+            window._undo()
+            window._redo()
+            window.echogram.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key_Z, Qt.ControlModifier))
+            window.echogram.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key_Y, Qt.ControlModifier))
+            assert window.echogram._undo_line() is False
+            assert window.echogram._redo_line() is False
+            window.echogram._show_context_menu(QPoint(100, 100))
+            assert not any("撤销" in text for text in captured_menus[-1])
+            assert not any("重做" in text for text in captured_menus[-1])
+            np.testing.assert_allclose(window.echogram.get_lines()[lid], b_expected[lid])
+
+        # 切回 A：验证三种入口都能按 A 自己的历史正确撤销/重做
+        window._activate_channel("A")
+        assert len(window._undo_stack) == 3
+        for lid in ("line_2", "bottom", "surface"):
+            np.testing.assert_allclose(window.echogram.get_lines()[lid], a_edited[lid])
+
+        # 主窗口撤销 line_2
+        window._undo()
+        np.testing.assert_allclose(window.echogram.get_lines()["line_2"], a_before["line_2"])
+        # 主窗口重做 line_2
+        window._redo()
+        np.testing.assert_allclose(window.echogram.get_lines()["line_2"], a_edited["line_2"])
+
+        # 渲染器快捷键撤销/重做 bottom
+        window._select_active_line("bottom")
+        window.echogram.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key_Z, Qt.ControlModifier))
+        np.testing.assert_allclose(window.echogram.get_lines()["bottom"], a_before["bottom"])
+        window.echogram.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key_Y, Qt.ControlModifier))
+        np.testing.assert_allclose(window.echogram.get_lines()["bottom"], a_edited["bottom"])
+
+        # 保存为 .ep 并重新打开：各通道线段历史依旧隔离且可恢复
+        ep_path = tmp_path / "dual.ep"
+        proj = EpProject([raw_file], window._config)
+        proj.compute_checksums()
+        window._copy_gui_state_to_project(proj)
+        proj.save(ep_path)
+
+        reopened = MainWindow()
+        try:
+            reopened.echogram.resize(400, 300)
+            reopened._on_project_loaded(ds, EpProject.load(ep_path), ep_path)
+            assert reopened._current_channel == "A"
+            assert len(reopened.echogram._line_undo_stacks.get("surface", [])) == 1
+            assert len(reopened.echogram._line_undo_stacks.get("bottom", [])) == 1
+            assert len(reopened.echogram._line_undo_stacks.get("line_2", [])) == 1
+
+            reopened._undo()
+            np.testing.assert_allclose(reopened.echogram.get_lines()["bottom"], a_before["bottom"])
+
+            reopened._activate_channel("B")
+            assert reopened.echogram._line_undo_stacks == {}
+            assert reopened._undo_stack == []
+            for lid in ("surface", "bottom", "line_2"):
+                np.testing.assert_allclose(reopened.echogram.get_lines()[lid], b_expected[lid])
+            assert reopened.echogram._undo_line() is False
+        finally:
+            reopened._set_project_dirty(False)
+            reopened.close()
+    finally:
+        window._set_project_dirty(False)
+        window.close()

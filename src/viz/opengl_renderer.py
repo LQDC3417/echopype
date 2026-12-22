@@ -86,6 +86,9 @@ class EchogramRenderer(QOpenGLWidget):
     mouse_moved = Signal(float, float)  # (ping_index, sample_index)
     region_selected = Signal(float, float, float, float)
     line_edited = Signal(str, object)  # line_id, sample-index values
+    line_undo_recorded = Signal(str, object)  # line_id, snapshot copy
+    line_undone = Signal(str, object)  # line_id, redo snapshot copy
+    line_redone = Signal(str, object)  # line_id, undo snapshot copy
     bottom_line_edited = Signal(object)  # np.ndarray — 编辑后的底线
     sv_at_cursor = Signal(float, float, float)  # (ping, depth, sv_value)
     surface_line_requested = Signal()  # 右键请求设置表线
@@ -156,6 +159,7 @@ class EchogramRenderer(QOpenGLWidget):
         # 底线编辑状态
         self._bottom_editing = False
         self._bottom_drawing = False  # 是否正在按住左键绘制
+        self._pending_stroke_undo = False
         self._bottom_draw_points = []  # 手绘模式收集的点 [(ping, sample), ...]
         self._bottom_undo_stack = []  # ????????????
         self._bottom_redo_stack = []  # ?????????????
@@ -274,12 +278,78 @@ class EchogramRenderer(QOpenGLWidget):
         self._surface_line = float(surface[0]) if surface is not None and len(surface) else None
         current_ids = set(self._named_lines)
         self._line_undo_stacks = {
-            key: value for key, value in self._line_undo_stacks.items() if key in current_ids
+            key: filtered
+            for key, value in self._line_undo_stacks.items()
+            if key in current_ids
+            and (filtered := [
+                arr for arr in value
+                if np.asarray(arr).ndim == 1 and len(arr) == len(self._named_lines[key])
+            ])
         }
         self._line_redo_stacks = {
-            key: value for key, value in self._line_redo_stacks.items() if key in current_ids
+            key: filtered
+            for key, value in self._line_redo_stacks.items()
+            if key in current_ids
+            and (filtered := [
+                arr for arr in value
+                if np.asarray(arr).ndim == 1 and len(arr) == len(self._named_lines[key])
+            ])
         }
         self.update()
+
+    def clear_line_history(self) -> None:
+        """清空渲染器内所有线段撤销/重做及绘制临时状态。"""
+        self._line_undo_stacks.clear()
+        self._line_redo_stacks.clear()
+        self._bottom_undo_stack.clear()
+        self._bottom_redo_stack.clear()
+        self._bottom_draw_points.clear()
+        self._bottom_editing = False
+        self._bottom_drawing = False
+        self._pending_stroke_undo = False
+
+    def get_line_history(
+        self,
+    ) -> tuple[dict[str, list[np.ndarray]], dict[str, list[np.ndarray]]]:
+        """返回各线段撤销/重做栈的深拷贝。"""
+        undo_map = {
+            key: [np.asarray(arr, dtype=np.float32).copy() for arr in stack]
+            for key, stack in self._line_undo_stacks.items()
+            if stack
+        }
+        redo_map = {
+            key: [np.asarray(arr, dtype=np.float32).copy() for arr in stack]
+            for key, stack in self._line_redo_stacks.items()
+            if stack
+        }
+        return undo_map, redo_map
+
+    def set_line_history(
+        self,
+        undo_stacks: dict[str, list[np.ndarray]] | None = None,
+        redo_stacks: dict[str, list[np.ndarray]] | None = None,
+    ) -> None:
+        """恢复与当前线段集合及长度匹配的撤销/重做历史。"""
+        self.clear_line_history()
+        for source, target in (
+            (undo_stacks or {}, self._line_undo_stacks),
+            (redo_stacks or {}, self._line_redo_stacks),
+        ):
+            for key, stack in source.items():
+                line_id = str(key)
+                current = self._named_lines.get(line_id)
+                if current is None:
+                    continue
+                expected_len = len(current)
+                if self._n_pings > 0 and expected_len != self._n_pings:
+                    continue
+                valid = []
+                for item in stack or ():
+                    arr = np.asarray(item, dtype=np.float32)
+                    if arr.ndim == 1 and len(arr) == expected_len:
+                        valid.append(arr.copy())
+                if valid:
+                    target[line_id] = valid[-self._max_undo_steps:]
 
     def get_lines(self) -> dict[str, np.ndarray]:
         return {key: value.copy() for key, value in self._named_lines.items()}
@@ -1178,8 +1248,8 @@ class EchogramRenderer(QOpenGLWidget):
                 # 开始自由手绘
                 self._bottom_drawing = True
                 self._bottom_editing = True
-                # 保存当前底线状态到撤销栈
-                self._save_line_undo()
+                # 仅在手绘真正应用时记录撤销快照，避免空点击或 Esc 产生幽灵记录
+                self._pending_stroke_undo = True
                 # 添加第一个绘制点
                 px, py = self._screen_to_data(sx, sy)
                 self._bottom_draw_points.append((px, py))
@@ -1276,6 +1346,7 @@ class EchogramRenderer(QOpenGLWidget):
             self._bottom_draw_points.clear()
             self._bottom_editing = False
             self._bottom_drawing = False
+            self._pending_stroke_undo = False
             self.update()
         elif event.key() == Qt.Key_Z and event.modifiers() & Qt.ControlModifier:
             # Ctrl+Z ??????
@@ -1346,7 +1417,9 @@ class EchogramRenderer(QOpenGLWidget):
                 menu.addAction("完成绘制", self._finish_bottom_drawing)
                 menu.addAction("清除绘制点", self._clear_bottom_drawing)
             if self._line_undo_stacks.get(self._active_line_id):
-                menu.addAction(icon("undo"), "撤销 (Ctrl+Z)", self._undo_line)
+                menu.addAction(icon("undo"), "撤销 (Ctrl+Z)", lambda checked=False: self._undo_line())
+            if self._line_redo_stacks.get(self._active_line_id):
+                menu.addAction(icon("redo"), "重做 (Ctrl+Y)", lambda checked=False: self._redo_line())
 
         menu.exec_(self.mapToGlobal(pos))
 
@@ -1356,51 +1429,99 @@ class EchogramRenderer(QOpenGLWidget):
         line = self._named_lines.get(self._active_line_id)
         if line is None:
             return
+        snapshot = np.asarray(line, dtype=np.float32).copy()
         undo = self._line_undo_stacks.setdefault(self._active_line_id, [])
-        undo.append(line.copy())
+        undo.append(snapshot)
         if len(undo) > self._max_undo_steps:
             undo.pop(0)
         self._line_redo_stacks.setdefault(self._active_line_id, []).clear()
+        self.line_undo_recorded.emit(self._active_line_id, snapshot.copy())
 
-    def _undo_line(self) -> None:
-        undo = self._line_undo_stacks.get(self._active_line_id, [])
-        if not undo:
-            return
-        current = self._named_lines.get(self._active_line_id)
-        if current is not None:
-            self._line_redo_stacks.setdefault(self._active_line_id, []).append(current.copy())
-        self._set_active_line_values(undo.pop())
+    def _undo_line(self, *, line_id: str | None = None, _notify: bool = True) -> bool:
+        target_id = self._active_line_id if line_id is None else str(line_id)
+        current = self._named_lines.get(target_id)
+        undo = self._line_undo_stacks.get(target_id, [])
+        if current is None or not undo:
+            return False
+        expected_len = len(current)
+        if self._n_pings > 0 and expected_len != self._n_pings:
+            return False
+        snapshot = None
+        while undo:
+            candidate = np.asarray(undo.pop(), dtype=np.float32)
+            if candidate.ndim == 1 and len(candidate) == expected_len:
+                snapshot = candidate
+                break
+        if snapshot is None:
+            return False
+        redo_snapshot = np.asarray(current, dtype=np.float32).copy()
+        redo = self._line_redo_stacks.setdefault(target_id, [])
+        redo.append(redo_snapshot)
+        if len(redo) > self._max_undo_steps:
+            redo.pop(0)
+        self._set_line_values_by_id(target_id, snapshot)
         self._bottom_draw_points.clear()
         self._bottom_editing = False
-        self._emit_active_line_edited()
+        self._bottom_drawing = False
+        self._pending_stroke_undo = False
+        self._emit_line_edited_by_id(target_id)
+        if _notify:
+            self.line_undone.emit(target_id, redo_snapshot.copy())
         self.update()
+        return True
 
-    def _redo_line(self) -> None:
-        redo = self._line_redo_stacks.get(self._active_line_id, [])
-        if not redo:
-            return
-        current = self._named_lines.get(self._active_line_id)
-        if current is not None:
-            self._line_undo_stacks.setdefault(self._active_line_id, []).append(current.copy())
-        self._set_active_line_values(redo.pop())
+    def _redo_line(self, *, line_id: str | None = None, _notify: bool = True) -> bool:
+        target_id = self._active_line_id if line_id is None else str(line_id)
+        current = self._named_lines.get(target_id)
+        redo = self._line_redo_stacks.get(target_id, [])
+        if current is None or not redo:
+            return False
+        expected_len = len(current)
+        if self._n_pings > 0 and expected_len != self._n_pings:
+            return False
+        snapshot = None
+        while redo:
+            candidate = np.asarray(redo.pop(), dtype=np.float32)
+            if candidate.ndim == 1 and len(candidate) == expected_len:
+                snapshot = candidate
+                break
+        if snapshot is None:
+            return False
+        undo_snapshot = np.asarray(current, dtype=np.float32).copy()
+        undo = self._line_undo_stacks.setdefault(target_id, [])
+        undo.append(undo_snapshot)
+        if len(undo) > self._max_undo_steps:
+            undo.pop(0)
+        self._set_line_values_by_id(target_id, snapshot)
         self._bottom_draw_points.clear()
         self._bottom_editing = False
-        self._emit_active_line_edited()
+        self._bottom_drawing = False
+        self._pending_stroke_undo = False
+        self._emit_line_edited_by_id(target_id)
+        if _notify:
+            self.line_redone.emit(target_id, undo_snapshot.copy())
         self.update()
+        return True
 
-    def _set_active_line_values(self, values: np.ndarray) -> None:
+    def _set_line_values_by_id(self, line_id: str, values: np.ndarray) -> None:
         copied = np.asarray(values, dtype=np.float32).copy()
-        self._named_lines[self._active_line_id] = copied
-        if self._active_line_id == "bottom":
+        self._named_lines[line_id] = copied
+        if line_id == "bottom":
             self._bottom_line = copied
-        elif self._active_line_id == "surface" and len(copied):
+        elif line_id == "surface" and len(copied):
             self._surface_line = float(copied[0])
 
-    def _emit_active_line_edited(self) -> None:
-        values = self._named_lines[self._active_line_id].copy()
-        self.line_edited.emit(self._active_line_id, values)
-        if self._active_line_id == "bottom":
+    def _set_active_line_values(self, values: np.ndarray) -> None:
+        self._set_line_values_by_id(self._active_line_id, values)
+
+    def _emit_line_edited_by_id(self, line_id: str) -> None:
+        values = self._named_lines[line_id].copy()
+        self.line_edited.emit(line_id, values)
+        if line_id == "bottom":
             self.bottom_line_edited.emit(values)
+
+    def _emit_active_line_edited(self) -> None:
+        self._emit_line_edited_by_id(self._active_line_id)
 
     def _save_bottom_undo(self) -> None:
         """兼容旧 Bottom 编辑 API。"""
@@ -1445,6 +1566,7 @@ class EchogramRenderer(QOpenGLWidget):
     def _apply_drawn_segment(self):
         """????????????????"""
         if not self._bottom_draw_points:
+            self._pending_stroke_undo = False
             return
 
         # ???????????????
@@ -1452,6 +1574,7 @@ class EchogramRenderer(QOpenGLWidget):
 
         if len(points) < 2:
             self._bottom_draw_points.clear()
+            self._pending_stroke_undo = False
             return
 
         # ??????? Ping ??
@@ -1461,7 +1584,12 @@ class EchogramRenderer(QOpenGLWidget):
 
         if ping_min > ping_max:
             self._bottom_draw_points.clear()
+            self._pending_stroke_undo = False
             return
+
+        if self._pending_stroke_undo:
+            self._pending_stroke_undo = False
+            self._save_line_undo()
 
         # ????????????
         active_values = self._named_lines.get(self._active_line_id)
@@ -1515,6 +1643,7 @@ class EchogramRenderer(QOpenGLWidget):
         self._bottom_draw_points.clear()
         self._bottom_editing = False
         self._bottom_drawing = False
+        self._pending_stroke_undo = False
         self.update()
 
     def _draw_overlay_text(self):

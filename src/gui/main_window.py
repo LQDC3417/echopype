@@ -544,19 +544,25 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self._analysis_region_dialog = dialog
 
     def _apply_analysis_region(self, upper_line_id: str, lower_line_id: str):
-        self.analysis_region = AnalysisRegion(upper_line_id, lower_line_id)
+        region = AnalysisRegion(upper_line_id, lower_line_id)
+        if self.analysis_region == region and self._analysis_region_enabled:
+            return
+        self.analysis_region = region
         self._analysis_region_enabled = True
         self.echogram.set_analysis_region_enabled(True)
         self._invalidate_analysis_region_cache()
         self._apply_analysis_region_to_ds()
 
     def _apply_display_settings(self, colormap: str, vmin: float, vmax: float):
-        self.display_settings = {
+        new_settings = {
             "colormap": colormap,
             "vmin": float(vmin),
             "vmax": float(vmax),
         }
-        self._mark_project_dirty()
+        changed = new_settings != self.display_settings
+        self.display_settings = new_settings
+        if changed:
+            self._mark_project_dirty()
         self.echogram.set_colormap(colormap, float(vmin), float(vmax))
         self.property_panel.display.set_values(colormap, vmin, vmax)
 
@@ -629,6 +635,11 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         # 保留内部 ProcessingTab 作为各参数弹窗的数据源，但不在 Dock 中展示
         # 处理参数，避免绕过 Apply/确定的执行语义。
         self.property_panel.configure_summary_view()
+        self.property_panel.display.set_values(
+            self.display_settings["colormap"],
+            self.display_settings["vmin"],
+            self.display_settings["vmax"],
+        )
         self.dock_right = QDockWidget(T("dock_properties"), self)
         self.dock_right.setObjectName("dockProperties")
         self.dock_right.setWidget(self.property_panel)
@@ -761,12 +772,18 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
             lambda visible: self.property_panel.display.chk_grid_overlay.setChecked(visible)
         )
         self.property_panel.display.grid_overlay_toggled.connect(self._act_grid.setChecked)
+        self.property_panel.display.display_params_changed.connect(
+            self._on_display_params_changed
+        )
 
         # Echogram 交互
         self.echogram.mouse_moved.connect(self.statusbar.set_coords)
         self.echogram.mouse_moved.connect(self._update_depth_at_cursor)
         self.echogram.region_selected.connect(self._on_region_selected)
         self.echogram.line_edited.connect(self._on_line_edited)
+        self.echogram.line_undo_recorded.connect(self._on_line_undo_recorded)
+        self.echogram.line_undone.connect(self._on_renderer_line_undone)
+        self.echogram.line_redone.connect(self._on_renderer_line_redone)
         self.echogram.sv_at_cursor.connect(self.statusbar.set_sv)
         self.echogram.zoom_changed.connect(self.statusbar.set_zoom_info)
         self.echogram.zoom_changed.connect(self._update_nav_bar)
@@ -1024,14 +1041,26 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         callbacks[action]()
 
     def _edit_survey_info(self):
-        reservoir = (self._config or {}).get("reservoir", {})
-        name, ok = QInputDialog.getText(self, "调查信息", "调查名称：", text=reservoir.get("name", "淡水调查"))
+        reservoir = (self._config or {}).get("reservoir")
+        if not isinstance(reservoir, dict):
+            reservoir = {}
+        initial_name = str(reservoir.get("name") or "淡水调查").strip()
+        initial_region = str(reservoir.get("region", "")).strip()
+        name, ok = QInputDialog.getText(self, "调查信息", "调查名称：", text=initial_name)
         if not ok or not name.strip():
             return
-        region, ok = QInputDialog.getText(self, "调查信息", "水域 / 调查地点：", text=reservoir.get("region", ""))
-        if ok:
-            self._config.setdefault("reservoir", {}).update(name=name.strip(), region=region.strip())
-            self._refresh_workbench()
+        region, ok = QInputDialog.getText(self, "调查信息", "水域 / 调查地点：", text=initial_region)
+        if not ok:
+            return
+        new_name = name.strip()
+        new_region = region.strip()
+        if new_name == initial_name and new_region == initial_region:
+            return
+        if self._config is None:
+            self._config = {}
+        self._config.setdefault("reservoir", {}).update(name=new_name, region=new_region)
+        self._mark_project_dirty()
+        self._refresh_workbench()
 
     def _export_project_manifest(self):
         from PySide6.QtWidgets import QFileDialog

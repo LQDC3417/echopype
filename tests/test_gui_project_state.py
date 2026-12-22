@@ -322,3 +322,178 @@ def test_new_project_keeps_current_state_until_import_succeeds(monkeypatch):
     host._new_project()
     assert host._current_raw_files == [Path("old.raw")]
     assert host.line_manager.get("surface").offset_m == 8.0
+
+
+def test_edit_survey_info_dirty_flag_and_cancel_guards(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from src.gui import main_window as mw_mod
+    from src.gui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    del app
+    window = MainWindow()
+    try:
+        window._current_raw_files = [Path("saved.raw")]
+        window._config["reservoir"] = {"name": "原始水库", "region": "东库"}
+        window._set_project_dirty(False)
+
+        # 1. 第一个框取消
+        answers = iter([("新名字", False)])
+        monkeypatch.setattr(mw_mod.QInputDialog, "getText", lambda *_a, **_kw: next(answers))
+        window._edit_survey_info()
+        assert window._config["reservoir"] == {"name": "原始水库", "region": "东库"}
+        assert window._project_dirty is False
+        assert window.isWindowModified() is False
+
+        # 2. 第一个框空白
+        answers = iter([("   ", True)])
+        monkeypatch.setattr(mw_mod.QInputDialog, "getText", lambda *_a, **_kw: next(answers))
+        window._edit_survey_info()
+        assert window._config["reservoir"] == {"name": "原始水库", "region": "东库"}
+        assert window._project_dirty is False
+
+        # 3. 第二个框取消（即便第一个框输入了新名称）
+        answers = iter([("改一半的名字", True), ("新区域", False)])
+        monkeypatch.setattr(mw_mod.QInputDialog, "getText", lambda *_a, **_kw: next(answers))
+        window._edit_survey_info()
+        assert window._config["reservoir"] == {"name": "原始水库", "region": "东库"}
+        assert window._project_dirty is False
+
+        # 4. 内容无实质变化直接确认
+        answers = iter([(" 原始水库 ", True), (" 东库 ", True)])
+        monkeypatch.setattr(mw_mod.QInputDialog, "getText", lambda *_a, **_kw: next(answers))
+        window._edit_survey_info()
+        assert window._config["reservoir"] == {"name": "原始水库", "region": "东库"}
+        assert window._project_dirty is False
+
+        # 5. 实际修改名称或地点 -> 标脏且同步窗口修改标记
+        answers = iter([("丹江口调查", True), ("库心", True)])
+        monkeypatch.setattr(mw_mod.QInputDialog, "getText", lambda *_a, **_kw: next(answers))
+        window._edit_survey_info()
+        assert window._config["reservoir"] == {"name": "丹江口调查", "region": "库心"}
+        assert window._project_dirty is True
+        assert window.isWindowModified() is True
+    finally:
+        window._set_project_dirty(False)
+        window.close()
+
+
+def test_edit_survey_info_protects_all_switch_and_close_entries(tmp_path, monkeypatch):
+    from PySide6.QtGui import QCloseEvent
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from src.gui import main_window as mw_mod
+    from src.gui.main_window import MainWindow
+
+    QApplication.instance() or QApplication([])
+    raw_path = tmp_path / "survey.raw"
+    raw_path.write_bytes(b"raw")
+    ep_path = tmp_path / "survey.ep"
+    window = MainWindow()
+    try:
+        window._current_raw_files = [raw_path]
+        window._config["reservoir"] = {"name": "初始", "region": "北岸"}
+        window._set_project_dirty(False)
+
+        answers = iter([("修改后调查", True), ("南岸", True)])
+        monkeypatch.setattr(mw_mod.QInputDialog, "getText", lambda *_a, **_kw: next(answers))
+        window._edit_survey_info()
+        assert window._project_dirty is True
+
+        # Cancel 拦截全部四个入口
+        monkeypatch.setattr(
+            file_handlers.QMessageBox,
+            "question",
+            lambda *_a, **_kw: QMessageBox.Cancel,
+        )
+        close_ev = QCloseEvent()
+        window.closeEvent(close_ev)
+        assert not close_ev.isAccepted()
+
+        monkeypatch.setattr(
+            file_handlers.QFileDialog,
+            "getOpenFileNames",
+            lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not open")),
+        )
+        monkeypatch.setattr(
+            file_handlers.QFileDialog,
+            "getOpenFileName",
+            lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not open")),
+        )
+        window._new_project()
+        window._open_project()
+        window._open_recent(str(ep_path))
+        assert window._config["reservoir"] == {"name": "修改后调查", "region": "南岸"}
+
+        # 选择 Save 但保存对话框取消时同样阻止关闭
+        monkeypatch.setattr(
+            file_handlers.QMessageBox,
+            "question",
+            lambda *_a, **_kw: QMessageBox.Save,
+        )
+        monkeypatch.setattr(
+            file_handlers.QFileDialog,
+            "getSaveFileName",
+            lambda *_a, **_kw: ("", "EP Project (*.ep)"),
+        )
+        close_cancel_save = QCloseEvent()
+        window.closeEvent(close_cancel_save)
+        assert not close_cancel_save.isAccepted()
+        assert window._project_dirty is True
+
+        # 选择 Save 且保存成功 -> 清脏，重开 .ep 信息一致
+        monkeypatch.setattr(
+            file_handlers.QFileDialog,
+            "getSaveFileName",
+            lambda *_a, **_kw: (str(ep_path), "EP Project (*.ep)"),
+        )
+        monkeypatch.setattr(file_handlers, "_save_recent", lambda _p: None)
+        assert window._confirm_unsaved_changes() is True
+        assert window._project_dirty is False
+
+        loaded = EpProject.load(ep_path)
+        assert loaded.config["reservoir"] == {"name": "修改后调查", "region": "南岸"}
+    finally:
+        window._set_project_dirty(False)
+        window.close()
+
+
+def test_display_and_noop_guards_for_dirty_state():
+    from PySide6.QtWidgets import QApplication
+
+    from src.gui.main_window import MainWindow
+
+    QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window._current_raw_files = [Path("saved.raw")]
+        window._set_project_dirty(False)
+
+        # 无变化重设显示设置、无鱼群清除、同值表线变更均不误标脏
+        window._apply_display_settings(
+            window.display_settings["colormap"],
+            window.display_settings["vmin"],
+            window.display_settings["vmax"],
+        )
+        assert window._project_dirty is False
+
+        window._clear_schools()
+        assert window._project_dirty is False
+
+        window._on_surface_line_changed(window._surface_depth_m)
+        assert window._project_dirty is False
+
+        # 右侧显示设置面板变更信号已接线，修改色阶会同步并标脏
+        window.property_panel.display.combo_cmap.setCurrentText("inferno")
+        assert window.display_settings["colormap"] == "inferno"
+        assert window._project_dirty is True
+
+        # _save_file_state 在无 merged 缓存时仍可靠标脏
+        window._set_project_dirty(False)
+        window._file_cache.clear()
+        window._save_file_state()
+        assert window._project_dirty is True
+    finally:
+        window._set_project_dirty(False)
+        window.close()

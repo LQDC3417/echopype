@@ -88,7 +88,10 @@ class ProcessingMixin:
     def _apply_all_params(self):
         """保存面板配置；分析由用户通过对应按钮明确启动。"""
         self.property_panel.save_settings()
+        before = deepcopy(self._config)
         self._merge_ui_config(self.property_panel.get_all_config())
+        if self._config != before:
+            self._mark_project_dirty()
         self.statusbar.set_status(T("msg_params_applied"))
 
     def _on_noise_policy_changed(self, check_state):
@@ -358,6 +361,18 @@ class ProcessingMixin:
 
     def _on_surface_line_changed(self, depth_m: float):
         """表线深度变更"""
+        if float(self._surface_depth_m) == float(depth_m):
+            if not hasattr(self, "line_manager"):
+                self._update_surface_line_render()
+                return
+            surface = self.line_manager.get(self.line_manager.SURFACE_ID)
+            if (
+                surface.kind == "derived"
+                and surface.reference_id == self.line_manager.ZERO_ID
+                and float(surface.offset_m) == float(depth_m)
+            ):
+                self._update_surface_line_render()
+                return
         self._surface_depth_m = depth_m
         if hasattr(self, "line_manager"):
             self.line_manager.set_reference(self.line_manager.SURFACE_ID, self.line_manager.ZERO_ID)

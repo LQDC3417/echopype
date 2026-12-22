@@ -103,14 +103,53 @@ class FileMixin:
             return True
         return False
 
+    @staticmethod
+    def _line_history_from_channel_state(
+        state: dict,
+    ) -> tuple[dict[str, list[np.ndarray]], dict[str, list[np.ndarray]]]:
+        """从通道内存快照或重新加载的项目历史栈中提取分线段撤销/重做历史。"""
+        if "line_undo_stacks" in state or "line_redo_stacks" in state:
+            undo_src = state.get("line_undo_stacks") or {}
+            redo_src = state.get("line_redo_stacks") or {}
+            return (
+                {
+                    str(k): [np.asarray(arr, dtype=np.float32).copy() for arr in v]
+                    for k, v in undo_src.items()
+                    if v
+                },
+                {
+                    str(k): [np.asarray(arr, dtype=np.float32).copy() for arr in v]
+                    for k, v in redo_src.items()
+                    if v
+                },
+            )
+        rebuilt_undo: dict[str, list[np.ndarray]] = {}
+        rebuilt_redo: dict[str, list[np.ndarray]] = {}
+        for stack_key, target in (("undo_stack", rebuilt_undo), ("redo_stack", rebuilt_redo)):
+            for item in state.get(stack_key, ()) or ():
+                if not isinstance(item, (tuple, list)) or len(item) != 2:
+                    continue
+                action, value = item
+                if isinstance(action, str) and action.startswith("line:") and value is not None:
+                    line_id = action.split(":", 1)[1]
+                    target.setdefault(line_id, []).append(
+                        np.asarray(value, dtype=np.float32).copy()
+                    )
+        return rebuilt_undo, rebuilt_redo
+
     def _capture_active_channel_state(self):
         channel = getattr(self, "_current_channel", "")
         if not channel or self._ds_Sv is None:
             return
         previous_state = self._channel_states.get(channel, {})
+        line_undo_stacks, line_redo_stacks = {}, {}
+        echogram = getattr(self, "echogram", None)
+        if echogram is not None and hasattr(echogram, "get_line_history"):
+            line_undo_stacks, line_redo_stacks = echogram.get_line_history()
         self._channel_states[channel] = {
             "config": self._channel_config_snapshot(),
             "lines": self.line_manager.to_records(),
+            "active_line_id": getattr(self, "_active_line_id", LineManager.SURFACE_ID),
             "surface_depth": float(self._surface_depth_m),
             "bottom_line": None if self._bottom_line is None else np.asarray(self._bottom_line).copy(),
             "bottom_manually_edited": bool(self._bottom_manually_edited),
@@ -131,6 +170,8 @@ class FileMixin:
             "noise_applied": bool(getattr(self, "_noise_applied", False)),
             "undo_stack": deepcopy(self._undo_stack),
             "redo_stack": deepcopy(self._redo_stack),
+            "line_undo_stacks": line_undo_stacks,
+            "line_redo_stacks": line_redo_stacks,
         }
 
     def _restore_channel_config(self, snapshot):
@@ -192,10 +233,13 @@ class FileMixin:
         self._ds_Sv = active
         self._ds_Sv_analysis = None
 
-        if restore_state and (old_channel != channel_id or force_restore):
+        switching_state = bool(restore_state and (old_channel != channel_id or force_restore))
+        target_undo, target_redo = {}, {}
+        if switching_state:
             state = self._channel_states.get(channel_id)
             if state is None:
                 self.line_manager = LineManager()
+                self._active_line_id = LineManager.SURFACE_ID
                 self._surface_depth_m = float(
                     (self._config or {}).get("surface_line", {}).get("depth_m", 2.0)
                 )
@@ -219,6 +263,11 @@ class FileMixin:
                 )
                 self._restore_channel_config(state.get("config"))
                 self.line_manager = LineManager.from_records(state.get("lines", ()))
+                editable_ids = {line.id for line in self.line_manager.editable_lines()}
+                saved_active = state.get("active_line_id", LineManager.SURFACE_ID)
+                self._active_line_id = (
+                    saved_active if saved_active in editable_ids else LineManager.SURFACE_ID
+                )
                 self._surface_depth_m = float(state.get("surface_depth", 2.0))
                 self._bottom_line = state.get("bottom_line")
                 self._bottom_manually_edited = bool(state.get("bottom_manually_edited", False))
@@ -236,6 +285,7 @@ class FileMixin:
                 self._noise_applied = corrected is not None
                 self._undo_stack = deepcopy(state.get("undo_stack", []))
                 self._redo_stack = deepcopy(state.get("redo_stack", []))
+                target_undo, target_redo = self._line_history_from_channel_state(state)
                 self.stats_dialog.update_schools(self._schools_df if self._schools_df is not None else pd.DataFrame())
                 self.stats_dialog.update_integration(self._integration_df)
                 self.stats_dialog.update_real_sed(self._real_sed_grid_df)
@@ -252,6 +302,8 @@ class FileMixin:
         if old_channel != channel_id:
             self.echogram.clear_grid_overlay()
             self.echogram.clear_single_targets()
+            if hasattr(self.echogram, "clear_line_history"):
+                self.echogram.clear_line_history()
         self.echogram.set_data(sv)
         self._set_canvas_has_data(True)
         self.nav_bar.set_thumbnail(sv)
@@ -262,6 +314,14 @@ class FileMixin:
         self._apply_analysis_region_to_ds()
         self._sync_lines_to_renderer()
         self.echo_toolbar.set_editable_lines(self.line_manager.editable_lines())
+        if hasattr(self.echo_toolbar, "line_combo"):
+            combo = self.echo_toolbar.line_combo
+            combo.blockSignals(True)
+            idx = combo.findData(self._active_line_id)
+            combo.setCurrentIndex(max(idx, 0))
+            combo.blockSignals(False)
+        if switching_state and hasattr(self.echogram, "set_line_history"):
+            self.echogram.set_line_history(target_undo, target_redo)
         self._refresh_workbench()
 
     def _on_channel_selected(self, index):
@@ -321,6 +381,8 @@ class FileMixin:
             self._set_overlay_actions_enabled(False)
         if hasattr(self, "echogram") and hasattr(self.echogram, "set_lines"):
             self.echogram.set_lines({})
+        if hasattr(self, "echogram") and hasattr(self.echogram, "clear_line_history"):
+            self.echogram.clear_line_history()
         if hasattr(self, "echogram") and hasattr(self.echogram, "set_colormap"):
             self.echogram.set_colormap("jet", -90.0, -30.0)
         if hasattr(self, "_apply_display_settings"):
@@ -842,6 +904,7 @@ class FileMixin:
 
     def _save_file_state(self):
         """保存当前文件状态到缓存"""
+        self._mark_project_dirty()
         cache = self._file_cache.get("merged")
         if cache is None:
             return
@@ -849,4 +912,3 @@ class FileMixin:
         cache["noise_mask"] = self._noise_mask_manual
         cache["school_mask"] = self._schools_mask
         cache["surface_depth_m"] = self._surface_depth_m
-        self._mark_project_dirty()
