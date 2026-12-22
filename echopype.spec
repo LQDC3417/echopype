@@ -55,7 +55,6 @@ hiddenimports = [
     "src.core.region",
     "src.core.quality",
     "src.core.multifreq",
-    "src.core.single_target",
     "src.core.export",
     "src.core.utils",
     "src.gui.main_window",
@@ -149,7 +148,8 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,  # 可添加 .ico 图标
+    icon=None,
+    version=str(ROOT / "packaging" / "version_info.txt"),
 )
 
 coll = COLLECT(

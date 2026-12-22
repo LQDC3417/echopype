@@ -57,8 +57,8 @@ _TEXTS = {
         "en": "Echogram — Fish Acoustic Resource Assessment System",
     },
     "app_version": {
-        "zh": "2.0",
-        "en": "2.0",
+        "zh": "2.0.0",
+        "en": "2.0.0",
     },
     "about_title": {
         "zh": "关于 Echogram",
@@ -67,7 +67,7 @@ _TEXTS = {
     "about_html": {
         "zh": (
             "<h3>Echogram</h3>"
-            "<p>鱼类声学资源评估系统 v2.0</p>"
+            "<p>鱼类声学资源评估系统 v2.0.0</p>"
             "<p>基于 echopype + PySide6 + OpenGL</p>"
             "<p>参照 Echoview 界面设计</p>"
             "<hr>"
@@ -75,14 +75,14 @@ _TEXTS = {
             "<ul>"
             "<li>EK80 多频段 raw 数据批量导入</li>"
             "<li>Sv 校准 + 噪声去除 + 底部检测</li>"
-            "<li>鱼群自动识别 (Echoview 算法)</li>"
+            "<li>鱼群自动识别</li>"
             "<li>密度/生物量估算</li>"
             "<li>高性能 OpenGL echogram 渲染</li>"
             "</ul>"
         ),
         "en": (
             "<h3>Echogram</h3>"
-            "<p>Fish Acoustic Resource Assessment System v2.0</p>"
+            "<p>Fish Acoustic Resource Assessment System v2.0.0</p>"
             "<p>Built on echopype + PySide6 + OpenGL</p>"
             "<p>UI inspired by Echoview</p>"
             "<hr>"
@@ -90,7 +90,7 @@ _TEXTS = {
             "<ul>"
             "<li>EK80 multi-frequency raw data batch import</li>"
             "<li>Sv calibration + noise removal + bottom detection</li>"
-            "<li>Automatic school detection (Echoview algorithm)</li>"
+            "<li>Automatic school detection</li>"
             "<li>High-performance OpenGL echogram rendering</li>"
             "</ul>"
         ),
