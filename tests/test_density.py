@@ -1,13 +1,11 @@
-"""密度估算模块测试"""
+"""密度模块测试（保留：ABC 积分、Sv 统计摘要）"""
 
 import numpy as np
 import pandas as pd
-import pytest
 import xarray as xr
 
 from src.core.density import (
-    calculate_abc, calculate_nasc, estimate_density,
-    estimate_density_by_depth, sv_statistics_summary,
+    abc_integral, calculate_abc, density_from_abc, sv_statistics_summary,
 )
 
 
@@ -46,52 +44,24 @@ def test_calculate_abc_positive():
     assert (df["abc"] >= 0).all()
 
 
-def test_calculate_abc_matches_nasc():
-    """ABC 和 NASC 的关系: NASC = ABC * 1852^2"""
-    ds = _make_ds_sv()
-    abc_df = calculate_abc(ds, {})
-    nasc_df = calculate_nasc(ds, {})
-
-    ratio = nasc_df["nasc"].values / abc_df["abc"].values
-    np.testing.assert_array_almost_equal(ratio, 1852 ** 2, decimal=0)
+def test_abc_and_density_match_hand_calculated_backscatter():
+    # 两个有效样本厚度分别为 2 m、3 m；缺测样本不贡献回波。
+    abc = abc_integral(np.array([1e-4, 1e-5, np.nan]), np.array([2., 3., 4.]))
+    np.testing.assert_allclose(abc, 0.00023)
+    np.testing.assert_allclose(density_from_abc(abc, -30.), 2300.)
+    np.testing.assert_allclose(density_from_abc(0., -30.), 0.)
 
 
-# ── estimate_density ──────────────────────────────────────
+def test_calculate_abc_uses_corrected_sv_without_changing_input():
+    ds = xr.Dataset(
+        {"Sv": (("ping_time", "range_sample"), [[-40., -50.]]),
+         "Sv_corrected": (("ping_time", "range_sample"), [[-50., -60.]])},
+        coords={"ping_time": [0], "echo_range": ("range_sample", [1., 3.])},
+    )
+    original = ds.copy(deep=True)
 
-def test_estimate_density_no_schools():
-    """无鱼群时计算全断面密度"""
-    ds = _make_ds_sv()
-    config = {"density": {"ts_default": -30.0, "avg_weight_kg": 0.5}}
-    schools_df = pd.DataFrame(columns=["school_id", "ping_start", "ping_end", "depth_start", "depth_end"])
-
-    df = estimate_density(schools_df, ds, config)
-    assert len(df) == 1
-    assert "density_ind_m2" in df.columns
-    assert "density_ind_ha" in df.columns
-
-
-# ── estimate_density_by_depth ─────────────────────────────
-
-def test_estimate_density_by_depth_default_bins():
-    """默认分层"""
-    ds = _make_ds_sv()
-    config = {"density": {"ts_default": -30.0, "avg_weight_kg": 0.5}}
-    df = estimate_density_by_depth(ds, config)
-
-    assert isinstance(df, pd.DataFrame)
-    assert len(df) > 0
-    assert "depth_layer" in df.columns
-    assert "density_ind_m2" in df.columns
-
-
-def test_estimate_density_by_depth_custom_bins():
-    """自定义分层"""
-    ds = _make_ds_sv()
-    config = {"density": {"ts_default": -30.0, "avg_weight_kg": 0.5}}
-    df = estimate_density_by_depth(ds, config, depth_bins=[0, 10, 20, 30])
-
-    assert len(df) == 3
-    assert df.iloc[0]["depth_layer"] == "0-10m"
+    np.testing.assert_allclose(calculate_abc(ds, {}).abc, [0.000022])
+    xr.testing.assert_identical(ds, original)
 
 
 # ── sv_statistics_summary ─────────────────────────────────
@@ -105,3 +75,18 @@ def test_sv_statistics_summary_basic():
     assert len(df) == 1
     for col in ["mean_sv", "median_sv", "std_sv", "p5_sv", "p95_sv"]:
         assert col in df.columns
+
+
+def test_abc_uses_each_ping_sample_thickness():
+    ds = _make_ds_sv(n_pings=2, n_samples=3)
+    ds["Sv"][:] = -40.
+    ds["echo_range"][:] = [[1., 2., 3.], [1., 3., 5.]]
+    values = calculate_abc(ds, {}).abc.to_numpy()
+    np.testing.assert_allclose(values, 1e-4 * np.array([3., 6.]))
+
+
+def test_abc_keeps_last_valid_sample_when_ping_has_nan_tail():
+    ds = xr.Dataset({"Sv": (("ping_time", "range_sample"), [[-40., -40., -40., np.nan]])},
+                    coords={"ping_time": [0], "echo_range": ("range_sample", [1., 2., 3., np.nan])})
+    complete_grid = ds.assign_coords(echo_range=("range_sample", [1., 2., 3., 4.]))
+    np.testing.assert_allclose(calculate_abc(ds, {}).abc, calculate_abc(complete_grid, {}).abc)

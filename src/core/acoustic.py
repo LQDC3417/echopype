@@ -7,14 +7,14 @@ import os
 os.environ["PYTHONUTF8"] = "1"
 
 from pathlib import Path
-from typing import List
 
+import numpy as np
 import xarray as xr
 
 logger = logging.getLogger("fish_acoustics")
 
 
-def load_raw_files(config: dict) -> List[Path]:
+def load_raw_files(config: dict) -> list[Path]:
     """加载 raw 文件列表"""
     raw_dir = Path(config["input"]["raw_dir"])
     pattern = config["input"].get("pattern", "*.raw")
@@ -50,40 +50,26 @@ def open_single_file(raw_file: Path, config: dict):
     return echodata
 
 
-def _detect_waveform_mode(echodata) -> tuple:
-    """
-    从 EchoData 自动检测 waveform_mode 和 encode_mode。
-
-    Returns
-    -------
-    (waveform_mode, encode_mode) : (str, str)
-        waveform_mode: "CW" 或 "BB"
-        encode_mode: "complex" 或 "power"
-    """
-    try:
-        bg = echodata["Sonar/Beam_group1"]
-
-        # 检测 transmit_type: "CW" → narrowband, "FM"/"BB" → broadband
-        transmit_type = bg["transmit_type"].values
-        if transmit_type.ndim > 1:
-            transmit_type = transmit_type[0]  # 取第一个 channel
-        first_type = str(transmit_type.flat[0]).upper() if transmit_type.size > 0 else "CW"
-
-        if first_type in ("FM", "BB"):
-            waveform_mode = "BB"
-        else:
-            waveform_mode = "CW"
-
-        # 检测 beam_type: 1=complex, 3=power/angle
-        beam_type = int(bg["beam_type"].values[0]) if "beam_type" in bg else 1
-        encode_mode = "complex" if beam_type == 1 else "power"
-
-        logger.info(f"自动检测: waveform_mode={waveform_mode}, encode_mode={encode_mode}")
-        return waveform_mode, encode_mode
-
-    except Exception as e:
-        logger.warning(f"自动检测失败，使用默认值 CW/power: {e}")
+def _detect_waveform_mode(echodata, channel_id=None) -> tuple:
+    """读取首个波束组的记录方式，供 Sv 和 TS 使用同一校准入口。"""
+    bg = echodata["Sonar/Beam_group1"]
+    if channel_id is not None:
+        labels = {v.decode("utf-8") if isinstance(v, bytes) else str(v) for v in bg.channel.values}
+        if str(channel_id) not in labels:
+            raise ValueError(f"Beam_group1 中不存在所选通道：{channel_id}")
+    sonar = echodata["Sonar"]
+    if "waveform_encode_descr" in sonar:
+        # echopype 按波束组顺序保存记录方式。beam_type 仅描述换能器几何。
+        description = sonar["waveform_encode_descr"].values.astype(str).flat[0]
+        modes = {"power": ("CW", "power"), "complex_CW": ("CW", "complex"),
+                 "complex_FM": ("BB", "complex")}
+        if description not in modes:
+            raise ValueError(f"不支持的波束组记录方式：{description}")
+        return modes[description]
+    # EK60 类功率记录没有 EK80 的编码描述，也没有复数虚部。
+    if "backscatter_r" in bg and "backscatter_i" not in bg:
         return "CW", "power"
+    raise ValueError("缺少波形与编码记录，无法选择校准模式")
 
 
 def _add_depth(ds_Sv: xr.Dataset, echodata) -> xr.Dataset:
@@ -103,6 +89,51 @@ def _add_depth(ds_Sv: xr.Dataset, echodata) -> xr.Dataset:
         use_platform_vertical_offsets=True,
     )
     logger.info("depth 计算完成 (使用 Platform vertical offsets)")
+    return ds_Sv
+
+
+def _attach_gps(ds_Sv: xr.Dataset, echodata) -> xr.Dataset:
+    """把 echodata Platform 组的 GPS 坐标插值到每 ping，附加为 latitude/longitude。
+
+    GPS 记录频率通常低于 ping 频率（且可能含重复时间戳），
+    这里按时间插值到 ping_time，供 distance 模式 EDSU 分段使用。
+    """
+    if "latitude" in ds_Sv and "longitude" in ds_Sv:
+        return ds_Sv
+    try:
+        plat = echodata["Platform"]
+        if "latitude" not in plat or "longitude" not in plat:
+            return ds_Sv
+        # GPS 时间轴（time1）
+        t_gps = plat["time1"].values.astype("datetime64[ns]").astype(float)
+        lat = np.asarray(plat["latitude"].values, dtype=float)
+        lon = np.asarray(plat["longitude"].values, dtype=float)
+        if lat.ndim > 1:
+            lat = lat.ravel()
+            lon = lon.ravel()
+        valid = np.isfinite(lat) & np.isfinite(lon) & np.isfinite(t_gps)
+        if np.count_nonzero(valid) < 2:
+            logger.warning("GPS 有效点不足，跳过附加")
+            return ds_Sv
+        t_gps, lat, lon = t_gps[valid], lat[valid], lon[valid]
+        # 按时间排序 + 去重
+        order = np.argsort(t_gps)
+        t_gps, lat, lon = t_gps[order], lat[order], lon[order]
+        _, uniq = np.unique(t_gps, return_index=True)
+        t_gps, lat, lon = t_gps[uniq], lat[uniq], lon[uniq]
+        # 插值到 ping_time
+        ping_t = ds_Sv["ping_time"].values.astype("datetime64[ns]").astype(float)
+        lat_i = np.interp(ping_t, t_gps, lat, left=np.nan, right=np.nan)
+        lon_i = np.interp(ping_t, t_gps, lon, left=np.nan, right=np.nan)
+        ds_Sv = ds_Sv.assign_coords(
+            latitude=("ping_time", lat_i),
+            longitude=("ping_time", lon_i),
+        )
+        logger.info(f"GPS 已附加: {len(t_gps)} 个有效点插值到 {len(ping_t)} pings")
+    except Exception as e:
+        import traceback as _tb
+        logger.warning(f"GPS 附加失败: {e}")
+        _tb.print_exc()
     return ds_Sv
 
 
@@ -137,13 +168,16 @@ def compute_sv(echodata, config: dict) -> xr.Dataset:
     # 深度是几何量，应在噪声去除前独立计算
     ds_Sv = _add_depth(ds_Sv, echodata)
 
+    # GPS 附加（供 distance 模式 EDSU 分段）
+    ds_Sv = _attach_gps(ds_Sv, echodata)
+
     logger.info("Sv + depth 计算完成")
     return ds_Sv
 
 
 def process_single_file(echodata, config: dict) -> xr.Dataset:
     """
-    处理单个 EchoData 对象的完整流程（供 CLI 和批量导入使用）：
+    处理单个 EchoData 对象的完整流程（供 GUI 和批量导入使用）：
     1. compute_Sv + depth
     2. remove_background_noise — 噪声去除
     3. detect_seafloor — 底部检测
@@ -162,7 +196,6 @@ def process_single_file(echodata, config: dict) -> xr.Dataset:
         包含 Sv、Sv_corrected（如有）、depth、bottom_depth 的数据集
     """
     from echopype.clean import remove_background_noise
-    from echopype.mask import detect_seafloor
 
     proc_cfg = config["processing"]
 
@@ -172,6 +205,11 @@ def process_single_file(echodata, config: dict) -> xr.Dataset:
     # 2. 噪声去除（Sv 原始数据保留，去噪结果存入 Sv_corrected）
     noise_cfg = proc_cfg.get("noise_removal", {})
     logger.info("去除背景噪声...")
+    # echopype 0.11.1: remove_background_noise 装饰器 @add_processing_level("L*B")
+    # 要求输入 ds 带 input_processing_level 属性（由 compute_Sv 传播），
+    # 缺失时直接抛 RuntimeError，这里补上（从 L2A 起算）
+    if "input_processing_level" not in ds_Sv.attrs:
+        ds_Sv.attrs["input_processing_level"] = "L2A"
     ds_Sv = remove_background_noise(
         ds_Sv,
         ping_num=noise_cfg.get("ping_num", 5),
@@ -182,58 +220,68 @@ def process_single_file(echodata, config: dict) -> xr.Dataset:
         logger.info("噪声去除完成，Sv_corrected 已生成（原始 Sv 保留）")
 
     # 3. 底部检测（优先使用去噪后的数据）
-    bottom_cfg = proc_cfg.get("bottom_detection", {})
-    logger.info("检测底部...")
+    from src.core.bottom_detection import detect_bottom
 
-    channel = str(ds_Sv["channel"].values[0])
-    var_for_bottom = "Sv_corrected" if "Sv_corrected" in ds_Sv else "Sv"
-    bottom_params = {
-        "var_name": var_for_bottom,
-        "channel": channel,
-        "threshold": bottom_cfg.get("threshold", -50.0),
-        "offset_m": bottom_cfg.get("offset_m", 0.5),
-        "bin_skip_from_surface": bottom_cfg.get("bin_skip_from_surface", 200),
-    }
-    bottom_depth = detect_seafloor(
+    bottom_cfg = proc_cfg.get("bottom_detection", {})
+    bottom_method = bottom_cfg.get("method", "basic")
+    logger.info(f"检测底部 (方法={bottom_method})...")
+
+    # 调用统一底部检测接口
+    bottom_depth = detect_bottom(
         ds_Sv,
-        method=bottom_cfg.get("method", "basic"),
-        params=bottom_params,
+        method=bottom_method,
+        offset_m=bottom_cfg.get("offset_m", 0.5),
+        # basic 方法参数
+        threshold=bottom_cfg.get("threshold", -50.0),
+        bin_skip_from_surface=bottom_cfg.get("bin_skip_from_surface", 200),
+        # enhanced 方法参数
+        peak_threshold=bottom_cfg.get("peak_threshold", -40.0),
+        discrimination_threshold=bottom_cfg.get("discrimination_threshold", -50.0),
+        saturation_threshold=bottom_cfg.get("saturation_threshold", -60.0),
+        validation_window=bottom_cfg.get("validation_window", 15),
+        validation_threshold=bottom_cfg.get("validation_threshold", 3.0),
+        smoothing_window=bottom_cfg.get("smoothing_window", 11),
+        # afsc 方法参数
+        search_min=bottom_cfg.get("search_min", 10.0),
+        window_len=bottom_cfg.get("window_len", 11),
+        backstep=bottom_cfg.get("backstep", 35.0),
     )
-    ds_Sv["bottom_depth"] = bottom_depth
+    ds_Sv["bottom_depth"] = ("ping_time", bottom_depth)
 
     logger.info("处理完成")
     return ds_Sv
 
 
 def process_all_files(config: dict) -> xr.Dataset:
-    """处理所有 raw 文件并合并。
-
-    流程：open_raw → combine_echodata → compute_Sv + noise + depth + seafloor
-    """
-    import echopype as ep
+    """逐文件处理 raw 后合并 Dataset，避免一次性合并 EchoData。"""
 
     raw_files = load_raw_files(config)
 
-    # 1. 打开所有 raw 文件，得到 EchoData 列表
-    echodata_list = []
+    # 逐文件完成完整处理，循环结束后不再保留 EchoData 对象。
+    processed_datasets = []
+    failed_files = []
     for raw_file in raw_files:
         try:
             ed = open_single_file(raw_file, config)
-            echodata_list.append(ed)
+            ds = process_single_file(ed, config)
+            ds = ds.assign_coords(source_file=("ping_time", [str(raw_file.resolve())] * ds.sizes["ping_time"]))
+            processed_datasets.append(ds)
         except Exception as e:
-            logger.error(f"打开文件失败 {raw_file.name}: {e}")
+            logger.error(f"处理文件失败 {raw_file.name}: {e}")
+            failed_files.append((raw_file, e))
             continue
 
-    if not echodata_list:
+    if not processed_datasets:
         raise RuntimeError("所有文件打开失败")
 
-    # 2. 合并 EchoData 对象（如有多个文件）
-    if len(echodata_list) > 1:
-        logger.info(f"合并 {len(echodata_list)} 个 EchoData 对象...")
-        combined_ed = ep.combine_echodata(echodata_list=echodata_list)
+    if len(processed_datasets) == 1:
+        ds_Sv = processed_datasets[0]
     else:
-        combined_ed = echodata_list[0]
+        from src.core.merge import merge_aligned
 
-    # 3. 校准 + 噪声去除 + 深度 + 底部检测
-    ds_Sv = process_single_file(combined_ed, config)
+        ds_Sv = merge_aligned(processed_datasets)
+    if failed_files:
+        failed_names = [path.name for path, _error in failed_files]
+        ds_Sv.attrs["failed_raw_files"] = failed_names
+        logger.warning("跳过 %d 个无法打开的 raw 文件: %s", len(failed_names), ", ".join(failed_names))
     return ds_Sv

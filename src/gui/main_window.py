@@ -1,57 +1,90 @@
-"""主窗口 — Echoview 风格完整布局
+"""主窗口 — Echoview 专业风格停靠布局
 
 ┌──────────────────────────────────────────────────┐
 │ Menu Bar                                          │
 ├──────────────────────────────────────────────────┤
-│ Toolbar (导入 | 处理 | 导航 | 视图)               │
+│ StandardToolBar | EchogramToolBar                 │
 ├───────────┬──────────────────────┬───────────────┤
-│ Fileset   │                      │  Properties   │
-│ Manager   │    Echogram View     │  ─ 文件信息   │
-│           │    (OpenGL)          │  ─ 处理参数   │
-│ Variable  │                      │  ─ 分析结果   │
-│ List      │                      │               │
+│ [Dock]    │                      │ [Dock]        │
+│ 文件树    │    Echogram (GL)     │ 属性面板      │
+│ 变量列表  │                      │ 信息/参数/结果│
 ├───────────┴──────────────────────┴───────────────┤
-│ Region Table  |  Status Bar                       │
+│ [Dock] 区域表格 (可折叠)                          │
+├──────────────────────────────────────────────────┤
+│ Status Bar                                        │
 └──────────────────────────────────────────────────┘
 """
 
-from pathlib import Path
 import logging
-import numpy as np
-import pandas as pd
-from PySide6.QtWidgets import (
-    QMainWindow, QSplitter, QFileDialog, QMessageBox,
-    QWidget, QVBoxLayout, QInputDialog,
-)
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QKeySequence
+from pathlib import Path
 
-from src.viz.opengl_renderer import EchogramRenderer
-from src.gui.fileset_tree import FilesetTreeWidget, BatchImportDialog
-from src.gui.fileset import Fileset
-from src.gui.variable_list import VariableListWidget
-from src.gui.region_panel import RegionTableWidget
-from src.gui.stats_dialog import StatsDialog
-from src.gui.export_dialog import ExportDialog
-from src.gui.status_bar import MainStatusBar
-from src.gui.toolbars import StandardToolBar, EchogramToolBar, ProcessingToolBar, MouseMode
-from src.gui.workers import (
-    LoadFileWorker, ComputeSvWorker, NoiseRemovalWorker,
-    DetectSeafloorWorker, DetectSchoolsWorker, DensityWorker, GridWorker,
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import (
+    QDockWidget,
+    QApplication,
+    QFrame,
+    QInputDialog,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QGridLayout,
+    QTabWidget,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+    QLabel,
+    QHBoxLayout,
 )
-from src.core.utils import load_config
+
+from src.gui.i18n import T, set_language
+from src.gui.navigation_bar import EchogramNavBar
+from src.gui.property_panel import PropertyPanel
+from src.gui.region_panel import RegionBrowserWidget
+from src.gui.stats_dialog import StatsDialog
+from src.gui.status_bar import MainStatusBar
+from src.gui.toolbars import EchogramToolBar, MouseMode, StandardToolBar
+from src.gui.workers import MergeFilesWorker
+from src.viz.opengl_renderer import EchogramRenderer
+from src.core.lines import LineManager
+from src.core.region import AnalysisRegion
+
+from src.gui.handlers import (
+    FileMixin,
+    ProcessingMixin,
+    AnalysisMixin,
+    InteractionMixin,
+)
 
 logger = logging.getLogger(__name__)
 
 
-def squeeze_sv(sv: np.ndarray) -> np.ndarray:
-    """将 3D Sv 数组降维为 2D（取第一个 channel）。"""
-    if sv.ndim == 3:
-        return sv[0]
-    return sv
+class _LogBridge(QObject):
+    """信号桥：后台线程 → 主线程日志面板"""
+    log_record = Signal(str)
 
 
-class MainWindow(QMainWindow):
+class _QtLogHandler(logging.Handler):
+    """线程安全的 logging Handler：通过 Qt 信号将日志从任意线程桥接到主线程"""
+
+    def __init__(self):
+        super().__init__()
+        self._bridge = _LogBridge()
+
+    @property
+    def log_record(self):
+        return self._bridge.log_record
+
+    def emit(self, record):
+        try:
+            msg = self.format(record)
+            self._bridge.log_record.emit(msg)
+        except Exception:
+            self.handleError(record)
+
+
+class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, InteractionMixin):
     """Echoview 风格主窗口 — 鱼类声学资源评估系统"""
 
     # 流水线进度信号
@@ -60,30 +93,52 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Echogram — 鱼类声学资源评估系统")
-        self.setMinimumSize(1400, 900)
+        self.setWindowTitle(T("app_title"))
+        self._ui_settings = QSettings("Echopype", "FishAcoustics")
+        self._ui_persistence_enabled = QApplication.applicationName() == "Echogram"
+        self._focus_restore_state = None
+        self._set_screen_aware_default_size()
 
         # ── 状态 ──
         self._config: dict | None = None
         self._echodata = None
         self._ds_Sv = None            # 完整 Sv（含水底数据）
+        self._ds_Sv_all = None        # 全通道原始数据唯一所有者
         self._ds_Sv_analysis = None   # 分析区域裁剪后的 Sv（表线~底线）
         self._noise_mask_manual = None
         self._bottom_line = None
+        self._bottom_manually_edited = False  # 底线是否被手动编辑过
         self._surface_depth_m = 2.0  # 表线深度（米）
-        self._analysis_region_enabled = False  # 分析区域限定
+        self.line_manager = LineManager()
+        self.analysis_region: AnalysisRegion | None = None
+        self.display_settings = {"colormap": "jet", "vmin": -90.0, "vmax": -30.0}
+        self._active_line_id = LineManager.SURFACE_ID
+        self._analysis_region_enabled = False  # 分析区域限定（仅控制 UI 渲染，不影响分析裁剪）
         self._schools_mask = None
         self._schools_df = None
-        self._density_df = None
+        self._integration_df = None
+        self._real_sed_df = None
+        self._real_sed_grid_df = None
+        self._noise_applied = False
         self._current_worker = None
-        self._current_fileset: Fileset = None
+        self._close_pending = False
+        self._closing = False
+        self._project_dirty = False
         self._current_channel = ""
+        self._channel_states: dict[str, dict] = {}
+        self._channel_corrected: dict[str, object] = {}
+        self._project_channel_config: dict = {}
         self._undo_stack = []
         self._redo_stack = []
         self._current_mode = MouseMode.NAVIGATE
         self._run_all_chain = False
-        self._raw_file_queue: list[Path] = []
-        self._raw_queue_index = 0
+        self._continue_integration_after_noise = False
+        self._stale_results: set[str] = set()
+        self._input_incomplete = False
+        self._incomplete_results: set[str] = set()
+        self._parameter_timers: dict[str, QTimer] = {}
+        self._parameter_callbacks = {}
+        self._processing_dialogs = {}
         self._file_cache: dict[str, dict] = {}  # {path_str: {"sv": array, "ds": Dataset, "bottom": array}}
 
         # 变量缓存
@@ -91,18 +146,122 @@ class MainWindow(QMainWindow):
         self._display_to_key = {}  # 显示名 → 缓存 key 的反向映射
 
         # 防抖
-        self._noise_timer = QTimer()
+        self._noise_timer = QTimer(self)
         self._noise_timer.setSingleShot(True)
         self._noise_timer.setInterval(400)
         self._noise_timer.timeout.connect(self._apply_noise_params)
 
         self._setup_menubar()
         self._setup_ui()
+        self._register_dock_view_actions()
+        self._restore_ui_state()
         self._connect_signals()
         self._apply_default_config()
+        self._refresh_workbench()
 
         # 流水线信号
         self.pipeline_step.connect(self.statusbar.set_step)
+
+    def closeEvent(self, event):
+        """后台任务运行时延迟关闭，避免阻塞 UI 或销毁活跃 QThread。"""
+        if not self._closing:
+            if not self._confirm_unsaved_changes():
+                event.ignore()
+                return
+            self._closing = True
+            self._cancel_pending_work()
+        worker = self._current_worker
+        if worker is not None and worker.isRunning():
+            if hasattr(worker, "requestInterruption"):
+                worker.requestInterruption()
+            if not self._close_pending:
+                self._close_pending = True
+                worker.finished.connect(
+                    lambda *_args, active=worker: self._complete_deferred_close(active)
+                )
+                worker.error.connect(
+                    lambda *_args, active=worker: self._complete_deferred_close(active)
+                )
+                # 多数 Worker 为 ``finished = Signal(object)``，覆盖了 QThread
+                # 原生无参 finished 信号；因此必须轮询运行状态作为关闭兜底。
+                QTimer.singleShot(50, lambda active=worker: self._complete_deferred_close(active))
+            event.ignore()
+            self.statusbar.set_status("后台任务结束后将自动关闭")
+            return
+        self._save_ui_state()
+        super().closeEvent(event)
+
+    def _set_screen_aware_default_size(self) -> None:
+        screen = QApplication.primaryScreen()
+        available = screen.availableGeometry() if screen else None
+        width = available.width() if available else 1400
+        height = available.height() if available else 900
+        self.setMinimumSize(min(1200, width), min(760, height))
+        self.resize(min(1400, width), min(900, height))
+
+    def _clamp_window_to_screen(self) -> None:
+        screens = QApplication.screens()
+        geometry = self.frameGeometry()
+        screen = next((s for s in screens if s.availableGeometry().contains(geometry.center())), None)
+        screen = screen or QApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry()
+        if available.contains(geometry):
+            return
+        width = min(max(self.width(), min(1200, available.width())), available.width())
+        height = min(max(self.height(), min(760, available.height())), available.height())
+        self.setMinimumSize(min(1200, available.width()), min(760, available.height()))
+        self.resize(width, height)
+        x = min(max(geometry.x(), available.left()), available.right() - width + 1)
+        y = min(max(geometry.y(), available.top()), available.bottom() - height + 1)
+        self.move(x, y)
+
+    def _restore_ui_state(self) -> None:
+        if self._ui_persistence_enabled:
+            geometry = self._ui_settings.value("ui/windowGeometry")
+            state = self._ui_settings.value("ui/windowState")
+            if geometry:
+                self.restoreGeometry(geometry)
+            if state:
+                self.restoreState(state)
+        if not self._ui_settings.contains("ui/windowState") or not self._ui_persistence_enabled:
+            self.dock_bottom.hide()
+        self._clamp_window_to_screen()
+
+    def _save_ui_state(self) -> None:
+        if not self._ui_persistence_enabled:
+            return
+        if self._focus_restore_state is not None:
+            self.restoreState(self._focus_restore_state)
+            self._ui_settings.setValue("ui/windowState", self.saveState())
+            for dock in (self.dock_left, self.dock_right, self.dock_bottom):
+                dock.hide()
+        else:
+            self._ui_settings.setValue("ui/windowState", self.saveState())
+        self._ui_settings.setValue("ui/windowGeometry", self.saveGeometry())
+        self._ui_settings.sync()
+
+    def _cancel_pending_work(self) -> None:
+        """关闭窗口时取消尚未执行的参数和流水线回调。"""
+        self._run_all_chain = False
+        self._noise_timer.stop()
+        for timer in self._parameter_timers.values():
+            timer.stop()
+        self._parameter_callbacks.clear()
+
+    def _complete_deferred_close(self, worker):
+        if not self._close_pending or worker is not self._current_worker:
+            return
+        if worker.isRunning():
+            QTimer.singleShot(50, lambda active=worker: self._complete_deferred_close(active))
+            return
+        if hasattr(worker, "deleteLater"):
+            worker.deleteLater()
+        self._current_worker = None
+        self._refresh_workbench()
+        self._close_pending = False
+        QTimer.singleShot(0, self.close)
 
     # ═══════════════════════════════════════════════════════
     # 菜单栏
@@ -112,53 +271,185 @@ class MainWindow(QMainWindow):
         mb = self.menuBar()
 
         # ── 文件 ──
-        fm = mb.addMenu("文件(&F)")
-        fm.addAction(self._act("导入 Raw 文件...", self._import_raw, "Ctrl+I"))
-        fm.addAction(self._act("打开配置文件...", self._open_config, "Ctrl+O"))
-        fm.addAction(self._act("保存配置...", self._save_config, "Ctrl+Shift+S"))
+        fm = mb.addMenu(T("menu_file"))
+        fm.addAction(self._act(T("new_project"), self._new_project, "Ctrl+N"))
+        fm.addAction(self._act(T("open_project"), self._open_project, "Ctrl+O"))
+        fm.addAction(self._act(T("save_project"), self._save_project, "Ctrl+S"))
+        fm.addAction(self._act("调查信息...", self._edit_survey_info))
+        fm.addAction(self._act("导出已保存项目的复现说明...", self._export_project_manifest))
+        fm.addAction(self._act("按已保存快照重算积分...", self._replay_saved_project))
         fm.addSeparator()
-        fm.addAction(self._act("导出结果 CSV...", self._export, "Ctrl+E"))
+
+        # 最近打开的项目
+        self._recent_menu = fm.addMenu(T("recent_projects"))
+        self._update_recent_menu()
+
         fm.addSeparator()
-        fm.addAction(self._act("退出", self.close, "Ctrl+Q"))
+        fm.addAction(self._act(T("open_config"), self._open_config))
+        fm.addAction(self._act(T("save_config"), self._save_config, "Ctrl+Shift+S"))
+        fm.addSeparator()
+        fm.addAction(self._act(T("menu_export"), self._export, "Ctrl+E"))
+        fm.addSeparator()
+        fm.addAction(self._act(T("quit"), self.close, "Ctrl+Q"))
 
         # ── 编辑 ──
-        em = mb.addMenu("编辑(&E)")
-        em.addAction(self._act("撤销", self._undo, "Ctrl+Z"))
-        em.addAction(self._act("重做", self._redo, "Ctrl+Y"))
+        em = mb.addMenu(T("menu_edit"))
+        em.addAction(self._act(T("undo"), self._undo, "Ctrl+Z"))
+        em.addAction(self._act(T("redo"), self._redo, "Ctrl+Y"))
         em.addSeparator()
-        em.addAction(self._act("清除噪声区域", self._clear_noise_regions))
-        em.addAction(self._act("清除鱼群显示", self._clear_schools))
+        em.addAction(self._act(T("clear_noise"), self._clear_noise_regions))
+        em.addAction(self._act(T("clear_schools"), self._clear_schools))
 
-        # ── 视图 ──
-        vm = mb.addMenu("显示(&V)")
-        vm.addAction(self._act("重置视图", self._reset_view))
-        vm.addAction(self._act("适应窗口", self._fit_view))
+        # ── 显示 ──
+        vm = mb.addMenu(T("menu_view"))
+        vm.addAction(self._act(T("reset_view"), self._reset_view))
+        vm.addAction(self._act(T("fit_view"), self._fit_view))
+        self._act_focus_echogram = self._checkable(T("view_focus_echogram"), False)
+        self._act_focus_echogram.setShortcut(QKeySequence("Ctrl+Shift+F"))
+        self._act_focus_echogram.setToolTip(f"{T('view_focus_echogram')} (Ctrl+Shift+F)")
+        self._act_focus_echogram.toggled.connect(self._set_focus_mode)
+        vm.addAction(self._act_focus_echogram)
+        vm.addAction(self._act(T("view_reset_layout"), self._reset_default_layout))
         vm.addSeparator()
-        self._act_noise = self._checkable("显示噪声叠加", True)
-        self._act_school = self._checkable("显示鱼群叠加", True)
-        self._act_bottom = self._checkable("显示底线", True)
+        self._act_noise = self._checkable(T("show_noise_overlay"), True)
+        self._act_school = self._checkable(T("show_school_overlay"), True)
+        self._act_bottom = self._checkable(T("show_bottom_line"), True)
+        self._act_grid = self._checkable(T("show_grid_overlay"), True)
         vm.addAction(self._act_noise)
         vm.addAction(self._act_school)
         vm.addAction(self._act_bottom)
+        vm.addAction(self._act_grid)
+        vm.addSeparator()
 
-        # ── 处理 ──
-        pm = mb.addMenu("处理(&P)")
-        pm.addAction(self._act("▶  全部运行", self._run_all, "F5"))
-        pm.addSeparator()
-        pm.addAction(self._act("计算 Sv", self._compute_sv, "Ctrl+1"))
-        pm.addAction(self._act("噪声去除", self._apply_noise_params, "Ctrl+2"))
-        pm.addAction(self._act("检测底部", self._detect_bottom, "Ctrl+3"))
-        pm.addAction(self._act("检测鱼群", self._detect_schools, "Ctrl+4"))
-        pm.addAction(self._act("计算密度", self._compute_density, "Ctrl+5"))
+        # 语言切换子菜单
+        lang_menu = vm.addMenu(T("menu_language"))
+        act_zh = QAction(T("lang_zh"), self)
+        act_zh.triggered.connect(lambda: self._switch_language("zh"))
+        lang_menu.addAction(act_zh)
+        act_en = QAction(T("lang_en"), self)
+        act_en.triggered.connect(lambda: self._switch_language("en"))
+        lang_menu.addAction(act_en)
+
+        lines_menu = mb.addMenu("线段设置")
+        lines_menu.addAction(self._act("线段管理...", self._show_line_manager))
+        lines_menu.addAction(self._act("底线检测...", self._detect_bottom))
+
+        data_menu = mb.addMenu("数据")
+        self._data_menu_actions = {
+            "noise": self._act("噪声去除...", lambda: self._show_processing_dialog("noise")),
+            "schools": self._act("鱼群检测...", lambda: self._show_processing_dialog("schools")),
+            "integration": self._act("回声积分...", lambda: self._show_processing_dialog("integration")),
+            "sed": self._act("SED 单体目标检测...", lambda: self._show_processing_dialog("sed")),
+        }
+        for action in self._data_menu_actions.values():
+            data_menu.addAction(action)
 
         # ── 分析 ──
-        am = mb.addMenu("分析(&A)")
-        am.addAction(self._act("导出密度报告", self._export))
-        am.addAction(self._act("导出鱼群清单", self._export_schools))
+        am = mb.addMenu(T("menu_analysis"))
+        am.addAction(self._act("质量检查", self._run_quality_check))
+        am.addAction(self._act("多频分析", self._run_multifreq_analysis))
+        am.addAction(self._act("Sv 统计", self._run_sv_stats))
+        am.addAction(self._act("Transect 分段", self._run_transect_split))
+        am.addSeparator()
+        am.addAction(self._act(T("menu_export_schools"), self._export_schools))
 
         # ── 帮助 ──
-        hm = mb.addMenu("帮助(&H)")
-        hm.addAction(self._act("关于", self._show_about))
+        hm = mb.addMenu(T("menu_help"))
+        hm.addAction(self._act(T("about"), self._show_about))
+
+    def _update_recent_menu(self):
+        from src.gui.handlers.file_handlers import _load_recent
+        self._recent_menu.clear()
+        recent = _load_recent()
+        if not recent:
+            action = self._recent_menu.addAction(T("recent_empty"))
+            action.setEnabled(False)
+            return
+        for path in recent:
+            p = Path(path)
+            action = self._recent_menu.addAction(f"{p.name}  ({p.parent})")
+            action.triggered.connect(lambda checked=False, pp=path: self._open_recent(pp))
+
+    def _update_nav_bar(self, *args):
+        """渲染器视图变化 → 同步导航滑块"""
+        ratio = self.echogram.get_view_ratio()
+        self.nav_bar.set_view_ratio(*ratio)
+
+    def _open_recent(self, path: str):
+        """打开最近列表中的项目"""
+        # 当前任务仍运行时拒绝切换，不能阻塞 UI 或丢弃 QThread 引用。
+        if self._current_worker is not None and self._current_worker.isRunning():
+            self.statusbar.set_status("请等待当前后台任务完成后再切换项目")
+            return
+        if not self._confirm_unsaved_changes():
+            return
+        self._current_worker = None
+        try:
+            from src.gui.handlers.file_handlers import _save_recent
+            from src.core.ep_project import EpProject
+
+            proj = EpProject.load(Path(path))
+            all_ok, missing = proj.verify_raw_files()
+            if not all_ok:
+                missing_list = "\n".join(str(p) for p in missing[:20])
+                QMessageBox.critical(
+                    self, T("dialog_error"),
+                    T("msg_project_raw_missing", files=missing_list)
+                )
+                return
+
+            self.statusbar.show_progress(T("msg_loading_files", n=len(proj.raw_files)))
+            worker = MergeFilesWorker(proj.raw_files, proj.config)
+            worker.progress.connect(self.statusbar.set_status)
+            worker.progress_num.connect(self.statusbar.set_progress_value)
+            if not self._start_worker(worker, lambda ds: self._on_project_loaded(ds, proj, Path(path))):
+                return
+            _save_recent(str(path))
+        except Exception as e:
+            QMessageBox.critical(self, T("dialog_error"), f"{e}")
+
+    def _register_dock_view_actions(self):
+        """将各 Dock 的显示/隐藏切换加入视图菜单"""
+        vm = None
+        for a in self.menuBar().actions():
+            if a.text() == T("menu_view"):
+                vm = a.menu()
+                break
+        if vm is None:
+            return
+        for dock in (self.dock_left, self.dock_right, self.dock_bottom):
+            vm.addAction(dock.toggleViewAction())
+
+    def _set_focus_mode(self, enabled: bool) -> None:
+        if enabled:
+            self._focus_restore_state = self.saveState()
+            for dock in (self.dock_left, self.dock_right, self.dock_bottom):
+                dock.hide()
+            return
+        if self._focus_restore_state is not None:
+            self.restoreState(self._focus_restore_state)
+            self._focus_restore_state = None
+
+    def _reset_default_layout(self) -> None:
+        self._act_focus_echogram.setChecked(False)
+        # 恢复停靠区域和浮动状态；仅调整宽高无法修复用户拖动后的区域交换。
+        for dock, area in (
+            (self.dock_left, Qt.LeftDockWidgetArea),
+            (self.dock_right, Qt.RightDockWidgetArea),
+            (self.dock_bottom, Qt.BottomDockWidgetArea),
+        ):
+            dock.setFloating(False)
+            self.addDockWidget(area, dock)
+        self.dock_left.show()
+        self.dock_right.show()
+        self.dock_bottom.hide()
+        self.resizeDocks([self.dock_left], [240], Qt.Horizontal)
+        self.resizeDocks([self.dock_right], [360], Qt.Horizontal)
+        self.resizeDocks([self.dock_bottom], [160], Qt.Vertical)
+        self._set_screen_aware_default_size()
+        self._clamp_window_to_screen()
+        self._ui_settings.remove("ui/windowGeometry")
+        self._ui_settings.remove("ui/windowState")
 
     def _act(self, text, slot, shortcut=None):
         a = QAction(text, self)
@@ -173,18 +464,128 @@ class MainWindow(QMainWindow):
         a.setChecked(default)
         return a
 
+    def _refresh_line_toolbar(self):
+        if hasattr(self, "echo_toolbar"):
+            self.echo_toolbar.set_editable_lines(self.line_manager.editable_lines())
+
+    def _select_active_line(self, line_id: str):
+        if line_id:
+            self._active_line_id = line_id
+            if hasattr(self, "echogram"):
+                self.echogram.set_active_line(line_id)
+
+    def _start_draw_active_line(self):
+        if self._active_line_id == LineManager.ZERO_ID:
+            return
+        self._current_mode = MouseMode.DRAW_LINE
+        self.echogram.set_mouse_mode(MouseMode.DRAW_LINE.value)
+        self.statusbar.set_status(f"绘制线段: {self.line_manager.get(self._active_line_id).name}")
+
+    def _show_line_manager(self):
+        """最小线段管理入口：新增引用偏移线，完整编辑仍保留现有底线工作流。"""
+        name, accepted = QInputDialog.getText(self, "新增线段", "线段名称")
+        if not accepted:
+            return
+        # 新线尚未加入模型，因此可以安全引用当前活动线（默认就是 Surface）。
+        references = list(self.line_manager)
+        labels = [line.name for line in references]
+        reference_name, accepted = QInputDialog.getItem(self, "线段基准", "参考线", labels, 0, False)
+        if not accepted:
+            return
+        offset, accepted = QInputDialog.getDouble(self, "线段偏移", "偏移 (m；正数向下)", 0.0, -10000, 10000, 2)
+        if not accepted:
+            return
+        reference = next(line for line in references if line.name == reference_name)
+        existing_ids = {line.id for line in self.line_manager}
+        suffix = len(existing_ids)
+        line_id = f"line_{suffix}"
+        while line_id in existing_ids:
+            suffix += 1
+            line_id = f"line_{suffix}"
+        try:
+            self.line_manager.add_line(line_id, name, reference_id=reference.id, offset_m=offset)
+        except ValueError as exc:
+            QMessageBox.warning(self, "线段设置", str(exc))
+            return
+        self._sync_lines_to_renderer()
+        self._save_file_state()
+        self._refresh_line_toolbar()
+
+    def _show_display_settings(self):
+        from src.gui.display_settings_dialog import DisplaySettingsDialog
+
+        dialog = DisplaySettingsDialog(
+            self.display_settings["colormap"],
+            self.display_settings["vmin"],
+            self.display_settings["vmax"],
+            self,
+        )
+        dialog.settings_applied.connect(self._apply_display_settings)
+        dialog.show()
+        self._display_settings_dialog = dialog
+
+    def _show_analysis_region_dialog(self):
+        """选择分析区域的上下边界，并使后续分析立即使用新范围。"""
+        from src.gui.analysis_region_dialog import AnalysisRegionDialog
+
+        lines = [(line.id, line.name) for line in self.line_manager if line.visible]
+        if len(lines) < 2:
+            QMessageBox.warning(self, T("dialog_warning"), "请先创建或检测至少两条线段。")
+            return
+        region = self.analysis_region
+        dialog = AnalysisRegionDialog(
+            lines,
+            upper_line_id=(region.upper_line_id if region else LineManager.SURFACE_ID),
+            lower_line_id=(region.lower_line_id if region else LineManager.BOTTOM_ID),
+            parent=self,
+        )
+        dialog.region_applied.connect(self._apply_analysis_region)
+        dialog.show()
+        self._analysis_region_dialog = dialog
+
+    def _apply_analysis_region(self, upper_line_id: str, lower_line_id: str):
+        region = AnalysisRegion(upper_line_id, lower_line_id)
+        if self.analysis_region == region and self._analysis_region_enabled:
+            return
+        self.analysis_region = region
+        self._analysis_region_enabled = True
+        self.echogram.set_analysis_region_enabled(True)
+        self._invalidate_analysis_region_cache()
+        self._apply_analysis_region_to_ds()
+
+    def _apply_display_settings(self, colormap: str, vmin: float, vmax: float):
+        new_settings = {
+            "colormap": colormap,
+            "vmin": float(vmin),
+            "vmax": float(vmax),
+        }
+        changed = new_settings != self.display_settings
+        self.display_settings = new_settings
+        if changed:
+            self._mark_project_dirty()
+        self.echogram.set_colormap(colormap, float(vmin), float(vmax))
+        self.property_panel.display.set_values(colormap, vmin, vmax)
+
+    def _show_processing_dialog(self, kind: str):
+        """ESP3：跳到右栏对应任务页，不再弹窗夺走参数控件。"""
+        if self._ds_Sv is None:
+            QMessageBox.warning(self, T("dialog_warning"), T("msg_load_data_first"))
+            return
+        if self._current_worker is not None and self._current_worker.isRunning():
+            self.statusbar.set_status("请等待当前后台任务完成后再执行新的数据处理")
+            return
+        self.property_panel.show_task(kind)
+
     # ═══════════════════════════════════════════════════════
     # UI 布局
     # ═══════════════════════════════════════════════════════
 
     def _setup_ui(self):
-        # ── 工具栏 ──
+        # ── 工具栏（2 行紧凑）──
         self.std_toolbar = StandardToolBar(self)
         self.addToolBar(self.std_toolbar)
         self.echo_toolbar = EchogramToolBar(self)
         self.addToolBar(self.echo_toolbar)
-        self.proc_toolbar = ProcessingToolBar(self)
-        self.addToolBar(self.proc_toolbar)
 
         # ── 统计对话框 ──
         self.stats_dialog = StatsDialog(self)
@@ -193,96 +594,257 @@ class MainWindow(QMainWindow):
         self.statusbar = MainStatusBar(self)
         self.setStatusBar(self.statusbar)
 
-        # ── 主水平分割：左 | 中 ──
-        main_split = QSplitter(Qt.Horizontal)
-
-        # 左侧：文件集 + 变量列表（上下分割）
-        left_split = QSplitter(Qt.Vertical)
-        self.fileset_tree = FilesetTreeWidget()
-        self.variable_list = VariableListWidget()
-        left_split.addWidget(self.fileset_tree)
-        left_split.addWidget(self.variable_list)
-        left_split.setSizes([350, 150])
-        main_split.addWidget(left_split)
-
-        # 中间：Echogram + 底部区域面板
-        center_widget = QWidget()
-        center_layout = QVBoxLayout(center_widget)
-        center_layout.setContentsMargins(0, 0, 0, 0)
-        center_layout.setSpacing(0)
-
+        # ── 中央：Echogram + 底部导航滑块 ──
         self.echogram = EchogramRenderer()
-        center_layout.addWidget(self.echogram, 1)
+        self.nav_bar = EchogramNavBar()
+        self.view_tabs = QTabWidget()
+        self.view_tabs.setDocumentMode(True)
+        self.view_tabs.setUsesScrollButtons(True)
+        self.view_tabs.setObjectName("documentTabs")
+        central_widget = QWidget()
+        central_layout = QVBoxLayout(central_widget)
+        central_layout.setContentsMargins(0, 0, 0, 0)
+        central_layout.setSpacing(0)
+        canvas = QWidget()
+        canvas_layout = QGridLayout(canvas)
+        canvas_layout.setContentsMargins(0, 0, 0, 0)
+        canvas_layout.addWidget(self.echogram, 0, 0)
+        self._canvas_empty = self._make_canvas_empty_state()
+        canvas_layout.addWidget(self._canvas_empty, 0, 0, Qt.AlignCenter)
+        central_layout.addWidget(canvas, 1)
+        central_layout.addWidget(self.nav_bar)
+        self.view_tabs.addTab(central_widget, T("view_tab", n=1))
+        self.setCentralWidget(self.view_tabs)
 
-        self.region_table = RegionTableWidget()
-        self.region_table.setMaximumHeight(160)
-        center_layout.addWidget(self.region_table)
+        # ── 左侧 Dock：变量列表面板 ──
+        from src.gui.left_panel import LeftPanel
+        self.left_panel = LeftPanel()
+        self.variable_list = self.left_panel.variable_list
 
-        main_split.addWidget(center_widget)
+        self.dock_left = QDockWidget(T("fileset_ctrl_title"), self)
+        self.dock_left.setObjectName("dockVariables")
+        self.dock_left.setWidget(self.left_panel)
+        self.dock_left.setFeatures(
+            QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable
+        )
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.dock_left)
 
-        main_split.setStretchFactor(0, 1)  # 左侧文件树
-        main_split.setStretchFactor(1, 5)  # 中间 Echogram（主区域）
-        self.setCentralWidget(main_split)
+        # ── 右侧 Dock：属性面板 ──
+        self.property_panel = PropertyPanel()
+        # PropertyPanel 在界面优化分支中改为折叠面板，不再是 QTabWidget。
+        # 保留内部 ProcessingTab 作为各参数弹窗的数据源，但不在 Dock 中展示
+        # 处理参数，避免绕过 Apply/确定的执行语义。
+        self.property_panel.configure_summary_view()
+        self.property_panel.display.set_values(
+            self.display_settings["colormap"],
+            self.display_settings["vmin"],
+            self.display_settings["vmax"],
+        )
+        self.dock_right = QDockWidget(T("dock_properties"), self)
+        self.dock_right.setObjectName("dockProperties")
+        self.dock_right.setWidget(self.property_panel)
+        self.dock_right.setFeatures(
+            QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable
+        )
+        self.addDockWidget(Qt.RightDockWidgetArea, self.dock_right)
+
+        # ── 底部 Dock：区域浏览器 + 消息日志 tab ──
+        self.region_browser = RegionBrowserWidget()
+        self.region_table = self.region_browser.table  # 兼容现有引用
+        self._setup_message_log()
+
+        bottom_tabs = QTabWidget()
+        bottom_tabs.addTab(self.region_browser, T("bottom_region_tab"))
+        bottom_tabs.addTab(self._message_panel, T("bottom_messages_tab"))
+        self._bottom_tabs = bottom_tabs
+
+        self.dock_bottom = QDockWidget(T("region_school"), self)
+        self.dock_bottom.setObjectName("dockRegions")
+        self.dock_bottom.setWidget(bottom_tabs)
+        self.dock_bottom.setFeatures(
+            QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable
+        )
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.dock_bottom)
+        self.region_browser.region_added.connect(self._show_bottom_on_first_region)
+
+        # 默认尺寸：左 260px，右 300px，底部 160px
+        self.resizeDocks([self.dock_left], [240], Qt.Horizontal)
+        self.resizeDocks([self.dock_right], [360], Qt.Horizontal)
+        self.resizeDocks([self.dock_bottom], [160], Qt.Vertical)
+
+    def _make_canvas_empty_state(self) -> QWidget:
+        card = QFrame()
+        card.setObjectName("canvasEmptyCard")
+        card.setMaximumWidth(420)
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(10)
+        title = QLabel(T("canvas_empty_title"))
+        title.setObjectName("canvasEmptyTitle")
+        title.setAlignment(Qt.AlignCenter)
+        layout.addWidget(title)
+        hint = QLabel(T("canvas_empty_hint"))
+        hint.setObjectName("canvasEmptyHint")
+        hint.setWordWrap(True)
+        hint.setAlignment(Qt.AlignCenter)
+        layout.addWidget(hint)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        import_button = QPushButton(T("toolbar_import"))
+        import_button.setProperty("cssClass", "primary")
+        import_button.clicked.connect(self._new_project)
+        open_button = QPushButton(T("toolbar_open_project"))
+        open_button.clicked.connect(self._open_project)
+        buttons.addWidget(import_button)
+        buttons.addWidget(open_button)
+        layout.addLayout(buttons)
+        return card
+
+    def _set_canvas_has_data(self, has_data: bool) -> None:
+        self._canvas_empty.setVisible(not has_data)
+
+    def _show_bottom_on_first_region(self) -> None:
+        self._bottom_tabs.setCurrentIndex(0)
+        self.dock_bottom.show()
+
+    # ═══════════════════════════════════════════════════════
+    # 消息日志（线程安全）
+    # ═══════════════════════════════════════════════════════
+
+    def _setup_message_log(self):
+        """创建消息日志面板 + 线程安全的 logging handler"""
+        self._message_panel = QWidget()
+        msg_layout = QVBoxLayout(self._message_panel)
+        msg_layout.setContentsMargins(0, 0, 0, 0)
+        msg_layout.setSpacing(2)
+
+        btn_clear = QPushButton(T("messages_clear"))
+        btn_clear.clicked.connect(lambda: self._message_text.clear())
+        msg_layout.addWidget(btn_clear)
+
+        self._message_text = QPlainTextEdit()
+        self._message_text.setReadOnly(True)
+        self._message_text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self._message_text.setMaximumBlockCount(5000)
+        msg_layout.addWidget(self._message_text, 1)
+
+        # 线程安全：通过 Qt 信号桥接后台线程的日志
+        handler = _QtLogHandler()
+        handler.log_record.connect(self._message_text.appendPlainText)
+        handler.setLevel(logging.DEBUG)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S"))
+        fish_logger = logging.getLogger("fish_acoustics")
+        fish_logger.setLevel(logging.INFO)
+        fish_logger.addHandler(handler)
 
     # ═══════════════════════════════════════════════════════
     # 信号连接
     # ═══════════════════════════════════════════════════════
 
     def _connect_signals(self):
-        # 文件集面板
-        self.fileset_tree.fileset_selected.connect(self._on_fileset_selected)
-        self.fileset_tree.file_selected.connect(self._load_file)
-        self.fileset_tree.channel_selected.connect(self._on_channel_selected)
-
+        self.left_panel.workflow_requested.connect(self._on_workflow_requested)
         # 标准工具栏
-        self.std_toolbar.open_clicked.connect(self._import_raw)
-        self.std_toolbar.open_config_clicked.connect(self._open_config)
-        self.std_toolbar.save_config_clicked.connect(self._save_config)
-        self.std_toolbar.run_clicked.connect(self._run_all)
-        self.std_toolbar.undo_clicked.connect(self._undo)
-        self.std_toolbar.redo_clicked.connect(self._redo)
+        self.std_toolbar.open_clicked.connect(self._new_project)
+        self.std_toolbar.open_project_clicked.connect(self._open_project)
         self.std_toolbar.export_clicked.connect(self._export)
 
         # Echogram 工具栏
         self.echo_toolbar.mode_changed.connect(self._on_mode_changed)
         self.echo_toolbar.mode_changed.connect(lambda m: self.echogram.set_mouse_mode(m.value))
-        self.echo_toolbar.colormap_changed.connect(self.echogram.set_colormap)
+        self.echo_toolbar.line_selected.connect(self._select_active_line)
+        self.echo_toolbar.draw_line_requested.connect(self._start_draw_active_line)
         self.echo_toolbar.reset_view_clicked.connect(self._reset_view)
         self.echo_toolbar.fit_view_clicked.connect(self._fit_view)
-
-        # 工具栏翻页按钮
-        self.echo_toolbar.prev_file_clicked.connect(lambda: self._switch_file(-1))
-        self.echo_toolbar.next_file_clicked.connect(lambda: self._switch_file(1))
+        self._act_noise.toggled.connect(
+            lambda visible: self.echogram.set_overlay_visible("noise", visible)
+        )
+        self._act_school.toggled.connect(
+            lambda visible: self.echogram.set_overlay_visible("school", visible)
+        )
+        self._act_bottom.toggled.connect(
+            lambda visible: self.echogram.set_overlay_visible("bottom", visible)
+        )
+        self._act_grid.toggled.connect(
+            lambda visible: self.echogram.set_overlay_visible("grid", visible)
+        )
+        self._act_grid.toggled.connect(
+            lambda visible: self.property_panel.display.chk_grid_overlay.setChecked(visible)
+        )
+        self.property_panel.display.grid_overlay_toggled.connect(self._act_grid.setChecked)
+        self.property_panel.display.display_params_changed.connect(
+            self._on_display_params_changed
+        )
 
         # Echogram 交互
         self.echogram.mouse_moved.connect(self.statusbar.set_coords)
         self.echogram.mouse_moved.connect(self._update_depth_at_cursor)
         self.echogram.region_selected.connect(self._on_region_selected)
-        self.echogram.bottom_line_edited.connect(self._on_bottom_line_edited)
+        self.echogram.line_edited.connect(self._on_line_edited)
+        self.echogram.line_undo_recorded.connect(self._on_line_undo_recorded)
+        self.echogram.line_undone.connect(self._on_renderer_line_undone)
+        self.echogram.line_redone.connect(self._on_renderer_line_redone)
         self.echogram.sv_at_cursor.connect(self.statusbar.set_sv)
         self.echogram.zoom_changed.connect(self.statusbar.set_zoom_info)
+        self.echogram.zoom_changed.connect(self._update_nav_bar)
+
+        # 导航滑块
+        self.nav_bar.view_moved.connect(self.echogram.set_view_ratio)
 
         # 右键菜单信号
         self.echogram.surface_line_requested.connect(self._on_surface_line_dialog)
+        self.echogram.analysis_region_requested.connect(self._show_analysis_region_dialog)
         self.echogram.analysis_region_toggle.connect(self._on_analysis_region_toggle)
+        self.echogram.display_settings_requested.connect(self._show_display_settings)
+        self.echogram.noise_removal_requested.connect(lambda: self._show_processing_dialog("noise"))
+        self.echogram.school_detection_requested.connect(lambda: self._show_processing_dialog("schools"))
+        self.echogram.integration_requested.connect(lambda: self._show_processing_dialog("integration"))
+        self.echogram.real_sed_requested.connect(lambda: self._show_processing_dialog("sed"))
         self.echogram.re_detect_bottom.connect(self._detect_bottom)
         self.echogram.update_bottom_requested.connect(self._on_update_bottom)
 
-        # echogram 翻页信号
-        self.echogram.file_page_requested.connect(self._switch_file)
-
-        # 处理工具栏
-        self.proc_toolbar.surface_line_changed.connect(self._on_surface_line_changed)
-        self.proc_toolbar.detect_schools_clicked.connect(self._detect_schools)
-        self.proc_toolbar.compute_density_clicked.connect(self._compute_density)
-        self.proc_toolbar.stats_clicked.connect(self._show_stats)
-        self.proc_toolbar.grid_clicked.connect(self._run_grid_analysis)
+        # 属性面板（处理参数）
+        # 参数控件仅作为内部配置来源，修改控件本身不再自动启动 Worker。
+        self.property_panel.noise_params_changed.connect(self._on_noise_params_changed)
+        self.property_panel.bottom_params_changed.connect(self._on_bottom_params_changed)
+        self.property_panel.school_params_changed.connect(self._on_school_params_changed)
+        self.property_panel.integration_params_changed.connect(self._on_integration_params_changed)
+        self.property_panel.real_sed_params_changed.connect(self._on_real_sed_params_changed)
+        self.property_panel.processing.combo_channel.currentIndexChanged.connect(
+            self._on_channel_selected
+        )
+        self.property_panel.processing.chk_noise_enabled.stateChanged.connect(
+            self._on_noise_policy_changed
+        )
+        self.property_panel.detect_schools_clicked.connect(self._detect_schools)
+        self.property_panel.apply_current_clicked.connect(self._apply_noise_params)
+        self.property_panel.apply_all_clicked.connect(self._apply_all_params)
+        self.property_panel.stats_clicked.connect(self._show_stats)
+        self.property_panel.surface_line_changed.connect(self._on_surface_line_changed)
+        self.property_panel.quality_check_clicked.connect(self._run_quality_check)
+        self.property_panel.multifreq_clicked.connect(self._run_multifreq_analysis)
+        self.property_panel.sv_stats_clicked.connect(self._run_sv_stats)
+        self.property_panel.transect_split_clicked.connect(self._run_transect_split)
+        self.property_panel.integration_clicked.connect(self._run_integration)
+        self.property_panel.real_sed_clicked.connect(self._run_real_sed)
+        self.property_panel.detect_bottom_clicked.connect(self._detect_bottom)
+        self.property_panel.draw_bottom_clicked.connect(self._start_draw_bottom)
+        self.property_panel.update_bottom_clicked.connect(self._on_update_bottom)
+        self.property_panel.export_clicked.connect(self._export)
+        self.property_panel.integration_requested.connect(self._show_integration_results)
+        self._refresh_line_toolbar()
 
         # 变量列表
         self.variable_list.variable_selected.connect(self._on_variable_selected)
 
-        # 区域面板
-        self.region_table.region_deleted.connect(self._on_region_deleted)
+        # 区域面板（信号通过 RegionBrowserWidget 转发）
+        self.region_browser.region_deleted.connect(self._on_region_deleted)
+
+        self._set_overlay_actions_enabled(False)
+
+    def _show_integration_results(self) -> None:
+        self.dock_right.show()
+        self.property_panel.show_task("integration")
 
     # ═══════════════════════════════════════════════════════
     # 配置
@@ -297,846 +859,268 @@ class MainWindow(QMainWindow):
                     "SNR_threshold": "3.0dB",
                 },
                 "bottom_detection": {
-                    "method": "basic", "threshold": -50.0,
-                    "offset_m": 0.5, "bin_skip_from_surface": 200,
+                    "method": "enhanced", "threshold": -40.0,
+                    "offset_m": 0.5, "bin_skip_from_surface": 50,
+                    "peak_threshold": -40.0, "discrimination_threshold": -50.0,
+                    "saturation_threshold": -60.0,
+                    "validation_window": 15, "validation_threshold": 3.0,
+                    "smoothing_window": 11,
+                    "search_min": 10.0, "window_len": 11, "backstep": 35.0,
                 },
             },
             "school_detection": {
-                "method": "echoview", "thr": -55.0,
+                "method": "advanced", "thr": -55.0,
                 "mincan": [3, 10], "maxlink": [3, 15], "minsho": [3, 15],
+                "min_threshold": -60.0, "max_depth_distance": 0.1,
+                "max_ping_distance": 1, "max_time_gap": 20,
+                "min_shoal_pings": 3, "min_shoal_height": 0.5,
             },
-            "density": {"ts_default": -30.0},
+            "integration": {
+                "esu_type": "pings", "esu_size": 500,
+                "layer_width": 5.0, "min_threshold": -70.0,
+                "max_threshold": 0.0, "ts_default": -30.0,
+            },
+            "output": {
+                "dir": "outputs",
+                "formats": ["netcdf", "csv"],
+            },
         }
+
+    # ═══════════════════════════════════════════════════════
+    # 语言切换 & 关于
+    # ═══════════════════════════════════════════════════════
+
+    def _switch_language(self, lang: str):
+        """切换语言（需要重启应用生效）"""
+        set_language(lang)
+        QMessageBox.information(self, T("dialog_info"), T("lang_switch_prompt"))
+
+    def _show_about(self):
+        QMessageBox.about(self, T("about_title"), T("about_html"))
+
+    def _on_worker_error(self, msg):
+        self._run_all_chain = False
+        self.statusbar.hide_progress()
+        summary = next((line.strip() for line in reversed(msg.splitlines()) if line.strip()), msg)
+        self.statusbar.set_status(f"{T('dialog_error')}: {summary[:180]}")
+        self._append_error_message(msg)
+
+    def _release_worker(self, worker) -> None:
+        """在线程真正停止后释放引用，避免连续处理积累后台线程对象。"""
+        if worker is not self._current_worker:
+            return
+        if hasattr(worker, "isRunning") and worker.isRunning():
+            QTimer.singleShot(50, lambda active=worker: self._release_worker(active))
+            return
+        if self._close_pending:
+            self._complete_deferred_close(worker)
+            return
+        if hasattr(worker, "deleteLater"):
+            worker.deleteLater()
+        self._current_worker = None
+        if hasattr(self, "property_panel"):
+            self.property_panel.processing.setEnabled(True)
+        self._refresh_workbench()
+
+    def _connect_latest_worker(self, worker, finished=None):
+        """只接受当前 Worker 的结果，避免旧参数任务覆盖新结果。"""
+        if finished is not None:
+            def on_finished(result, w=worker):
+                if w is not self._current_worker:
+                    return
+                try:
+                    if not self._closing:
+                        finished(result)
+                        self._refresh_workbench()
+                finally:
+                    self._release_worker(w)
+
+            worker.finished.connect(on_finished)
+
+        def on_error(msg, w=worker):
+            if w is not self._current_worker:
+                return
+            try:
+                if not self._closing:
+                    self._on_worker_error(msg)
+            finally:
+                self._release_worker(w)
+
+        worker.error.connect(on_error)
+
+    def _start_worker(self, worker, finished=None) -> bool:
+        """启动唯一后台任务，避免并发 Worker 覆盖当前任务引用。"""
+        if self._closing:
+            return False
+        current = self._current_worker
+        if current is not None and current.isRunning():
+            self.statusbar.hide_progress()
+            self.statusbar.set_status("请等待当前后台任务完成后再执行新的数据处理")
+            return False
+        if current is not None:
+            self._release_worker(current)
+        self._current_worker = worker
+        if hasattr(self, "property_panel"):
+            self.property_panel.processing.setEnabled(False)
+        self._connect_latest_worker(worker, finished)
+        worker.start()
+        self._refresh_workbench()
+        return True
+
+    def _schedule_parameter_apply(self, name: str, callback, interval_ms: int = 500) -> None:
+        """防抖调度单个功能参数，避免连续拖动启动多个 Worker。"""
+        timer = self._parameter_timers.get(name)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            self._parameter_timers[name] = timer
+            timer.timeout.connect(lambda n=name: self._run_scheduled_parameter(n))
+        timer.setInterval(interval_ms)
+        self._parameter_callbacks[name] = callback
+        timer.start()
+
+    def _run_scheduled_parameter(self, name: str) -> None:
+        if self._closing:
+            return
+        callback = self._parameter_callbacks.get(name)
+        if callback is not None:
+            callback()
+
+    def _mark_results_stale(self, *names: str) -> None:
+        self._stale_results.update(names)
+        self._mark_project_dirty()
+        labels = {"noise": "去噪", "bottom": "底线", "schools": "鱼群", "integration": "积分", "real_sed": "SED"}
+        text = "、".join(labels.get(name, name) for name in names)
+        if text:
+            self.statusbar.set_status(f"参数已变更：{text}结果需要重新计算")
+        self._refresh_workbench()
+
+    def _ensure_result_exportable(self, *names: str) -> bool:
+        """阻止过期或不完整分析结果进入正式文件导出。"""
+        blocked = set(names) & (self._stale_results | self._incomplete_results)
+        if self._input_incomplete and names:
+            reason = "当前项目包含未确认接受的 RAW 文件失败，分析成果不能正式导出。"
+        elif blocked:
+            labels = {"noise": "去噪", "bottom": "底线", "schools": "鱼群", "integration": "积分", "real_sed": "SED"}
+            reason = "以下结果已过期或不完整，请重算后再导出：" + "、".join(
+                labels.get(name, name) for name in sorted(blocked)
+            )
+        else:
+            return True
+        QMessageBox.warning(self, T("dialog_warning"), reason)
+        return False
+
+    def _refresh_workbench(self):
+        """展示实际分析范围和状态，不把参数设置视为计算完成。"""
+        if not hasattr(self, "left_panel"):
+            return
+        ds = self._ds_Sv
+        worker = self._current_worker
+        labels = {"noise": "去噪", "bottom": "底线", "schools": "鱼群", "integration": "积分", "real_sed": "SED"}
+        cfg = (self._config or {}).get("integration", {})
+        details = ""
+        if ds is not None:
+            channel = str(ds.channel.values[0]) if "channel" in ds.coords else "单通道"
+            variable = "Sv_corrected" if "Sv_corrected" in ds else "Sv"
+            region = "已限定分析区域" if self._analysis_region_enabled else "全水柱（积分仍应用表线深度）"
+            details = (f"分析通道：{channel}\n分析变量：{variable} · {region}\n"
+                       f"EDSU：{cfg.get('esu_size', 500)} {cfg.get('esu_type', 'pings')} · 层宽 {cfg.get('layer_width', 5)} m")
+        self.left_panel.update_survey(
+            getattr(self, "_current_raw_files", ()), self._config, has_data=ds is not None,
+            busy=worker is not None and worker.isRunning(),
+            project_path=getattr(self, "_current_project_path", None),
+            has_results=self._integration_df is not None or self._schools_df is not None,
+            stale_results=[labels.get(k, k) for k in sorted(self._stale_results)], status_text=details,
+        )
+
+    def _on_workflow_requested(self, action):
+        callbacks = {"import": self._new_project, "quality": self._run_quality_check,
+                     "region": self._show_analysis_region_dialog,
+                     "integration": lambda: self._show_processing_dialog("integration"),
+                     "save": self._save_project, "survey": self._edit_survey_info}
+        callbacks[action]()
+
+    def _edit_survey_info(self):
+        reservoir = (self._config or {}).get("reservoir")
+        if not isinstance(reservoir, dict):
+            reservoir = {}
+        initial_name = str(reservoir.get("name") or "淡水调查").strip()
+        initial_region = str(reservoir.get("region", "")).strip()
+        name, ok = QInputDialog.getText(self, "调查信息", "调查名称：", text=initial_name)
+        if not ok or not name.strip():
+            return
+        region, ok = QInputDialog.getText(self, "调查信息", "水域 / 调查地点：", text=initial_region)
+        if not ok:
+            return
+        new_name = name.strip()
+        new_region = region.strip()
+        if new_name == initial_name and new_region == initial_region:
+            return
+        if self._config is None:
+            self._config = {}
+        self._config.setdefault("reservoir", {}).update(name=new_name, region=new_region)
+        self._mark_project_dirty()
+        self._refresh_workbench()
+
+    def _export_project_manifest(self):
+        from PySide6.QtWidgets import QFileDialog
+        from src.core.ep_project import EpProject
+        path = getattr(self, "_current_project_path", None)
+        if not path:
+            QMessageBox.information(self, "复现说明", "请先保存项目；说明对应磁盘上的已保存快照。")
+            return
+        output, _ = QFileDialog.getSaveFileName(self, "导出已保存快照说明", str(Path(path).with_suffix(".json")), "JSON (*.json)")
+        if output:
+            try:
+                EpProject.load(Path(path)).export_manifest(Path(output))
+                self.statusbar.set_status(f"已导出已保存快照说明：{output}")
+            except Exception as exc:
+                self._append_error_message(str(exc))
+
+    def _replay_saved_project(self):
+        from datetime import datetime
+        from PySide6.QtWidgets import QFileDialog
+        from src.gui.workers import ReplayProjectWorker
+        path = getattr(self, "_current_project_path", None)
+        if not path:
+            QMessageBox.information(self, "快照重算", "请先保存项目。重算使用已保存的参数和区域，结果写入独立目录。")
+            return
+        parent = QFileDialog.getExistingDirectory(self, "选择重算结果父目录（将创建独立子目录）")
+        if not parent:
+            return
+        output = Path(parent) / f"replay-{datetime.now():%Y%m%d-%H%M%S-%f}"
+        worker = ReplayProjectWorker(path, output)
+        worker.progress.connect(self.statusbar.set_status)
+        self._start_worker(worker, lambda result: self.statusbar.set_status(f"快照积分重算完成：{result}"))
+
+    def _append_error_message(self, msg: str) -> None:
+        """将后台错误写入可滚动消息面板，不阻塞主窗口。"""
+        if not hasattr(self, "_message_text"):
+            return
+        self._message_text.appendPlainText(msg.rstrip())
+        self._bottom_tabs.setCurrentIndex(1)
+        self.dock_bottom.show()
+
+    def _on_toolbar_colormap_changed(self, cmap: str, vmin: float, vmax: float) -> None:
+        self._apply_display_settings(cmap, vmin, vmax)
+
+    def _on_display_params_changed(self, cmap: str, vmin: float, vmax: float) -> None:
+        self._apply_display_settings(cmap, vmin, vmax)
+
+    def _set_overlay_actions_enabled(self, enabled: bool) -> None:
+        """无数据时禁用结果开关，导入成功后恢复可用。"""
+        for action in (self._act_noise, self._act_school, self._act_bottom, self._act_grid):
+            action.setEnabled(enabled)
+        if not enabled:
+            # 无数据时网格开关保持可用性一致，但数据本身已清除
+            self.property_panel.display.chk_grid_overlay.setEnabled(True)
 
     # ═══════════════════════════════════════════════════════
     # 文件操作 — 批量导入
     # ═══════════════════════════════════════════════════════
 
-    def _import_raw(self):
-        """打开批量导入对话框"""
-        dlg = BatchImportDialog(self)
-        dlg.fileset_created.connect(self.fileset_tree.add_fileset)
-        dlg.exec()
-
-    def _open_config(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "打开配置文件", "", "YAML (*.yaml *.yml);;全部 (*)"
-        )
-        if path:
-            try:
-                self._config = load_config(path)
-                self.statusbar.set_status(f"配置已加载: {path}")
-                self.proc_toolbar.load_from_config(self._config)
-            except Exception as e:
-                QMessageBox.critical(self, "错误", f"加载失败: {e}")
-
-    def _save_config(self):
-        if self._config is None:
-            QMessageBox.warning(self, "警告", "无配置可保存")
-            return
-        path, _ = QFileDialog.getSaveFileName(self, "保存配置", "", "YAML (*.yaml)")
-        if path:
-            import yaml
-            with open(path, "w", encoding="utf-8") as f:
-                yaml.dump(self._config, f, allow_unicode=True, default_flow_style=False)
-            self.statusbar.set_status(f"配置已保存: {path}")
-
-    def _on_fileset_selected(self, fileset: Fileset):
-        """选中文件集后自动逐个加载全部 raw 文件，缓存 Sv 数据"""
-        self._current_fileset = fileset
-        self._file_cache.clear()
-        self._raw_file_queue = list(fileset.files)
-        self._raw_queue_index = 0
-
-        if fileset.files:
-            self.statusbar.set_status(
-                f"文件集: {fileset.name} ({fileset.file_count} 个文件) — 自动加载中..."
-            )
-            self._load_file_and_cache(fileset.files[0])
-        else:
-            self.statusbar.set_status(
-                f"文件集: {fileset.name} (空)"
-            )
-
-    def _load_file_and_cache(self, path: Path):
-        """加载 raw → Sv，缓存结果，然后自动处理队列中下一个"""
-        if not path.exists():
-            logger.debug("File not found: %s, skipping", path)
-            self._on_cache_load_error(f"文件不存在: {path.name}", path)
-            return
-
-        self.statusbar.show_progress(f"加载 [{self._raw_queue_index + 1}/{len(self._raw_file_queue)}]: {path.name}")
-
-        if self._config is None:
-            self._apply_default_config()
-        assert self._config is not None
-        if "sonar_model" not in self._config.get("processing", {}):
-            self._config["processing"]["sonar_model"] = "EK80"
-
-        logger.debug("Starting LoadFileWorker for %s", path.name)
-        self._current_worker = LoadFileWorker(path, self._config)
-        self._current_worker.finished.connect(lambda ed, p=path: self._on_cached_file_loaded(ed, p))
-        self._current_worker.error.connect(lambda msg, p=path: self._on_cache_load_error(msg, p))
-        self._current_worker.progress.connect(self.statusbar.set_status)
-        self._current_worker.start()
-
-    def _on_cached_file_loaded(self, echodata, path: Path):
-        """文件加载完成 → 计算 Sv → 缓存"""
-        self._echodata = echodata
-        self.statusbar.show_progress(f"计算 Sv [{self._raw_queue_index + 1}/{len(self._raw_file_queue)}]: {path.name}")
-
-        assert self._config is not None
-        self._current_worker = ComputeSvWorker(echodata, self._config)
-        self._current_worker.finished.connect(lambda ds, p=path: self._on_cached_sv_computed(ds, p))
-        self._current_worker.error.connect(lambda msg, p=path: self._on_cache_load_error(msg, p))
-        self._current_worker.progress.connect(self.statusbar.set_status)
-        self._current_worker.start()
-
-    def _apply_sv_to_display(self, ds_Sv, sv):
-        """将 Sv 数据应用到显示：更新变量列表、渲染器、文件信息、表线。"""
-        self._ds_Sv = ds_Sv
-        self._update_variable_list(ds_Sv, sv)
-        self.echogram.set_data(sv)
-        self._update_file_info(ds_Sv)
-        self._update_surface_line_render()
-
-    def _on_cached_sv_computed(self, ds_Sv, path: Path):
-        """Sv 计算完成 → 缓存 → 显示 → 自动加载下一个"""
-        sv = squeeze_sv(ds_Sv["Sv"].values)
-
-        # 缓存（只存 Sv+depth，噪声和底部由用户手动触发）
-        self._file_cache[str(path)] = {
-            "sv": sv.astype(np.float32),
-            "ds": ds_Sv,
-            "bottom": None,
-            "noise_mask": None,
-            "school_mask": None,
-            "surface_depth_m": self._surface_depth_m,
-        }
-
-        is_first = (self._raw_queue_index == 0)
-        if is_first:
-            # 第一个文件：显示 + 更新变量列表
-            self._apply_sv_to_display(ds_Sv, sv)
-            self.statusbar.hide_progress()
-            self.statusbar.set_status(
-                f"文件 {1}/{len(self._raw_file_queue)}: {path.name} — Sv 计算完成"
-            )
-
-        # 加载下一个
-        self._raw_queue_index += 1
-        if self._raw_queue_index < len(self._raw_file_queue):
-            next_path = self._raw_file_queue[self._raw_queue_index]
-            self._load_file_and_cache(next_path)
-        else:
-            # 全部加载完成
-            total = len(self._raw_file_queue)
-            self.statusbar.hide_progress()
-            self.statusbar.set_status(
-                f"全部 {total} 个文件已缓存 — 右键 Echogram 翻页切换"
-            )
-            self._raw_queue_index = 0  # 重置
-
-    def _on_cache_load_error(self, msg, path: Path):
-        """某个文件加载失败，跳过继续"""
-        self.statusbar.set_status(f"⚠ {path.name}: {msg}")
-        self._raw_queue_index += 1
-        if self._raw_queue_index < len(self._raw_file_queue):
-            self._load_file_and_cache(self._raw_file_queue[self._raw_queue_index])
-
-    def _switch_file(self, delta: int):
-        """右键翻页 — 切换到上一个/下一个已缓存文件，恢复完整状态"""
-        n_queue = len(self._raw_file_queue)
-        n_cache = len(self._file_cache)
-        logger.debug("_switch_file(delta=%d), queue=%d, cache=%d, idx=%d", delta, n_queue, n_cache, self._raw_queue_index)
-
-        # 如果队列为空但有当前文件集，自动初始化
-        if n_queue == 0 and self._current_fileset is not None:
-            self._on_fileset_selected(self._current_fileset)
-            n_queue = len(self._raw_file_queue)
-            n_cache = len(self._file_cache)
-
-        if n_queue == 0:
-            self.statusbar.set_status("⚠ 没有已加载的文件，请先导入")
-            return
-
-        new_idx = self._raw_queue_index + delta
-        if new_idx < 0 or new_idx >= n_queue:
-            self.statusbar.set_status(f"已到边界 (文件 {self._raw_queue_index + 1}/{n_queue})")
-            return
-        self._raw_queue_index = new_idx
-        path = self._raw_file_queue[new_idx]
-        key = str(path)
-        cached = self._file_cache.get(key)
-        if cached is None:
-            self.statusbar.set_status(f"⚠ {path.name} 尚未加载 (缓存: {n_cache}/{n_queue})，请等待")
-            return
-
-        self._ds_Sv = cached["ds"]
-        sv = cached["sv"]
-        logger.debug("Switching to %s, sv.shape=%s", path.name, sv.shape)
-
-        # 恢复变量列表
-        self._update_variable_list(cached["ds"], sv)
-
-        # 显示当前选中的变量数据
-        current_var = self.variable_list.currentItem()
-        if current_var:
-            key_name = self._display_to_key.get(current_var.text(), "Sv")
-            display_data = self._variable_cache.get(key_name, sv)
-            self.echogram.set_data(display_data)
-        else:
-            self.echogram.set_data(sv)
-
-        # 恢复底线
-        bottom = cached.get("bottom")
-        if bottom is not None:
-            self._bottom_line = bottom
-            self.echogram.set_bottom_line(bottom)
-        else:
-            self._bottom_line = None
-            self.echogram.set_bottom_line(None)
-
-        # 恢复表线深度
-        self._surface_depth_m = cached.get("surface_depth_m", 2.0)
-        self.proc_toolbar.spin_surface.blockSignals(True)
-        self.proc_toolbar.spin_surface.setValue(self._surface_depth_m)
-        self.proc_toolbar.spin_surface.blockSignals(False)
-        self._update_surface_line_render()
-
-        # 恢复噪声 mask
-        self._noise_mask_manual = cached.get("noise_mask")
-        self.echogram.set_noise_mask(self._noise_mask_manual)
-
-        # 恢复鱼群 mask
-        self._schools_mask = cached.get("school_mask")
-        self.echogram.set_school_mask(self._schools_mask)
-
-        # 重建分析区域（确保 _ds_Sv_analysis 与当前底线/表线一致）
-        self._apply_analysis_region_to_ds()
-
-        self.statusbar.set_status(
-            f"文件 {new_idx + 1}/{n_queue}: {path.name}"
-        )
-        self.statusbar.set_file_info(f"[{new_idx + 1}/{n_queue}] {path.name}")
-
-    def _on_channel_selected(self, channel: str):
-        self._current_channel = channel
-        self.statusbar.set_status(f"频率: {channel}")
-
-    def _load_file(self, path: Path):
-        """双击文件树中的文件 → 在已有队列中定位，不破坏缓存"""
-        if not path.exists():
-            QMessageBox.warning(self, "错误", f"文件不存在:\n{path}")
-            return
-        # 尝试在当前队列中定位
-        key = str(path)
-        for i, q in enumerate(self._raw_file_queue):
-            if str(q) == key:
-                self._raw_queue_index = i
-                self._switch_file(0)
-                return
-        # 不在队列中 → 追加
-        self._raw_file_queue.append(path)
-        self._raw_queue_index = len(self._raw_file_queue) - 1
-        self._load_file_and_cache(path)
-
-    # ═══════════════════════════════════════════════════════
-    # 变量列表统一管理
-    # ═══════════════════════════════════════════════════════
-
-    def _update_variable_list(self, ds_Sv, sv_raw=None):
-        """统一更新变量列表和缓存映射。
-
-        Parameters
-        ----------
-        ds_Sv : xr.Dataset
-            数据集（可能包含 Sv 和 Sv_corrected）
-        sv_raw : np.ndarray, optional
-            原始 Sv 2D 数组。若为 None 则从 ds_Sv 提取。
-        """
-        self.variable_list.clear_variables()
-        self._variable_cache.clear()
-        self._display_to_key.clear()
-
-        # 原始 Sv
-        if sv_raw is None:
-            sv_raw = ds_Sv["Sv"].values
-            if sv_raw.ndim == 3:
-                sv_raw = sv_raw[0]
-        self._variable_cache["Sv"] = sv_raw
-        self._display_to_key["Sv (原始)"] = "Sv"
-        self.variable_list.add_variable("Sv", sv_raw, "Sv (原始)")
-
-        # 去噪后 Sv_corrected
-        if "Sv_corrected" in ds_Sv:
-            sv_c = ds_Sv["Sv_corrected"].values
-            if sv_c.ndim == 3:
-                sv_c = sv_c[0]
-            self._variable_cache["Sv_corrected"] = sv_c
-            self._display_to_key["Sv (去噪)"] = "Sv_corrected"
-            self.variable_list.add_variable("Sv_corrected", sv_c, "Sv (去噪)")
-
-    def _save_file_state(self):
-        """将当前文件的状态（底线、噪声、鱼群、表线）保存到缓存"""
-        if not self._raw_file_queue or self._raw_queue_index >= len(self._raw_file_queue):
-            return
-        key = str(self._raw_file_queue[self._raw_queue_index])
-        if key not in self._file_cache:
-            return
-        cache = self._file_cache[key]
-        cache["bottom"] = self._bottom_line
-        cache["noise_mask"] = self._noise_mask_manual
-        cache["school_mask"] = self._schools_mask
-        cache["surface_depth_m"] = self._surface_depth_m
-
-    # ═══════════════════════════════════════════════════════
-    # 处理流水线
-    # ═══════════════════════════════════════════════════════
-
-    def _compute_sv(self):
-        if self._echodata is None or self._config is None:
-            return
-        self.pipeline_step.emit("计算 Sv")
-        self.statusbar.show_progress("计算 Sv...")
-        self._current_worker = ComputeSvWorker(self._echodata, self._config)
-        self._current_worker.finished.connect(self._on_sv_computed)
-        self._current_worker.error.connect(self._on_worker_error)
-        self._current_worker.progress.connect(self.statusbar.set_status)
-        self._current_worker.start()
-
-    def _on_sv_computed(self, ds_Sv):
-        self._ds_Sv = ds_Sv
-        self.statusbar.hide_progress()
-        self.statusbar.set_status("Sv 计算完成")
-
-        sv = squeeze_sv(ds_Sv["Sv"].values)
-
-        self._apply_sv_to_display(ds_Sv, sv)
-
-        # 链式处理
-        if getattr(self, "_run_all_chain", False):
-            QTimer.singleShot(200, self._apply_noise_params)
-
-    def _on_noise_params_changed(self, params):
-        self._noise_timer.start()
-
-    def _apply_noise_params(self):
-        if self._ds_Sv is None or self._config is None:
-            return
-        # 从 UI 同步噪声参数到 config
-        self._config.setdefault("processing", {})["noise_removal"] = (
-            self.proc_toolbar.get_noise_config()
-        )
-        self.pipeline_step.emit("噪声去除")
-        self.statusbar.show_progress("去除噪声...")
-        self._current_worker = NoiseRemovalWorker(
-            self._ds_Sv, self._config, self._noise_mask_manual
-        )
-        self._current_worker.finished.connect(self._on_noise_removed)
-        self._current_worker.error.connect(self._on_worker_error)
-        self._current_worker.start()
-
-    def _on_noise_removed(self, ds_Sv):
-        self._ds_Sv = ds_Sv
-        self.statusbar.hide_progress()
-
-        # 更新变量列表（保留原始 Sv，新增 Sv_corrected）
-        sv_raw = ds_Sv["Sv"].values
-        if sv_raw.ndim == 3:
-            sv_raw = sv_raw[0]
-        self._update_variable_list(ds_Sv, sv_raw)
-
-        # 显示去噪后的数据
-        if "Sv_corrected" in ds_Sv:
-            sv_display = ds_Sv["Sv_corrected"].values
-            if sv_display.ndim == 3:
-                sv_display = sv_display[0]
-            self.echogram.set_data(sv_display)
-            self.statusbar.set_status("噪声去除完成（显示去噪数据，原始 Sv 已保留）")
-        else:
-            self.echogram.set_data(sv_raw)
-            self.statusbar.set_status("噪声去除完成")
-
-        # 同步更新缓存中当前文件的 ds
-        if self._raw_file_queue and self._raw_queue_index < len(self._raw_file_queue):
-            key = str(self._raw_file_queue[self._raw_queue_index])
-            if key in self._file_cache:
-                self._file_cache[key]["ds"] = ds_Sv
-
-        if getattr(self, "_run_all_chain", False):
-            QTimer.singleShot(200, self._detect_bottom)
-
-    def _detect_bottom(self):
-        if self._ds_Sv is None or self._config is None:
-            QMessageBox.warning(self, "警告", "请先加载数据")
-            return
-        # 同步 UI 参数到 config
-        self._config.setdefault("processing", {})["bottom_detection"] = {
-            **self._config.get("processing", {}).get("bottom_detection", {}),
-            **self.proc_toolbar.get_bottom_config(),
-        }
-        self.pipeline_step.emit("底部检测")
-        self.statusbar.show_progress("检测底部...")
-        self._current_worker = DetectSeafloorWorker(self._ds_Sv, self._config)
-        self._current_worker.finished.connect(self._on_bottom_detected)
-        self._current_worker.error.connect(self._on_worker_error)
-        self._current_worker.progress.connect(self.statusbar.set_status)
-        self._current_worker.start()
-
-    def _on_bottom_detected(self, bottom):
-        self._bottom_line = np.asarray(bottom, dtype=np.float32)
-        self.echogram.set_bottom_line(self._bottom_line)
-        self.statusbar.hide_progress()
-
-        # 缓存底线到当前文件
-        self._save_file_state()
-
-        # 自动启用分析区域（表线~底线）
-        self._analysis_region_enabled = True
-        self.echogram.set_analysis_region_enabled(True)
-        self._apply_analysis_region_to_ds()
-
-        self.statusbar.set_status("底部检测完成 — 分析区域已启用，已进入绘制底线模式")
-
-        # 自动切换到绘制底线模式（blockSignals 避免干扰链式处理）
-        if not getattr(self, "_run_all_chain", False):
-            self.echo_toolbar.mode_combo.blockSignals(True)
-            self.echo_toolbar.mode_combo.setCurrentIndex(2)  # DRAW_BOTTOM
-            self.echo_toolbar.mode_combo.blockSignals(False)
-            self.echogram.set_mouse_mode(MouseMode.DRAW_BOTTOM.value)
-
-        if getattr(self, "_run_all_chain", False):
-            QTimer.singleShot(200, self._detect_schools)
-
-    def _on_bottom_line_edited(self, bottom):
-        self._bottom_line = bottom
-        self.echogram.set_bottom_line(bottom)
-        self._save_file_state()
-        self._apply_analysis_region_to_ds()
-        self.statusbar.set_status("底线已手动更新")
-
-    def _on_update_bottom(self):
-        """右键 → 更新底线：显式保存当前底线状态"""
-        bottom = self.echogram.get_bottom_line()
-        if bottom is not None:
-            self._bottom_line = bottom
-            self._save_file_state()
-            self._apply_analysis_region_to_ds()
-            self.statusbar.set_status("底线已更新并保存")
-
-    def _on_surface_line_changed(self, depth_m: float):
-        """表线深度变更"""
-        self._surface_depth_m = depth_m
-        self._update_surface_line_render()
-        self._save_file_state()
-        self._apply_analysis_region_to_ds()
-
-    def _surface_depth_to_sample(self) -> float | None:
-        """将表线深度(m)转为 sample index，用于后端分析区域限定。"""
-        if self._ds_Sv is None:
-            return None
-        from src.core.region import get_surface_sample
-        return get_surface_sample(self._ds_Sv, self._surface_depth_m)
-
-    def _apply_analysis_region_to_ds(self):
-        """根据分析区域（表线~底线）裁剪 ds_Sv，生成 _ds_Sv_analysis。"""
-        if not self._analysis_region_enabled or self._ds_Sv is None:
-            self._ds_Sv_analysis = None
-            return
-
-        from src.core.region import crop_sv_by_region
-        self._ds_Sv_analysis = crop_sv_by_region(
-            self._ds_Sv,
-            surface_depth_m=self._surface_depth_m if self._surface_depth_m > 0 else None,
-            bottom_sample_indices=self._bottom_line,
-        )
-
-    def _get_analysis_ds(self):
-        """返回当前应使用的 ds_Sv：分析区域开启时返回裁剪版本，否则返回完整版本。"""
-        if self._analysis_region_enabled and self._ds_Sv_analysis is not None:
-            return self._ds_Sv_analysis
-        return self._ds_Sv
-
-    def _update_surface_line_render(self):
-        """将表线深度(m)转为 sample index 并传给渲染器"""
-        idx = self._surface_depth_to_sample()
-        if idx is not None:
-            self.echogram.set_surface_line(float(idx))
-
-    def _on_surface_line_dialog(self):
-        """右键 → 弹出设置表线深度对话框"""
-        val, ok = QInputDialog.getDouble(
-            self, "设置表线深度",
-            "表线深度（离水面多少米）：",
-            self._surface_depth_m, 0, 50, 1
-        )
-        if ok:
-            self._surface_depth_m = val
-            self.proc_toolbar.spin_surface.setValue(val)
-            self._update_surface_line_render()
-            self._apply_analysis_region_to_ds()
-            self.statusbar.set_status(f"表线深度: {val:.1f} m")
-
-    def _on_analysis_region_toggle(self, enabled: bool):
-        """切换分析区域限定：开启时裁剪 ds_Sv，关闭时恢复完整数据"""
-        self._analysis_region_enabled = enabled
-        self.echogram.set_analysis_region_enabled(enabled)
-        self._apply_analysis_region_to_ds()
-        if enabled:
-            if self._ds_Sv_analysis is not None:
-                n_pings = len(self._ds_Sv_analysis["ping_time"])
-                n_samples = len(self._ds_Sv_analysis["range_sample"])
-                self.statusbar.set_status(
-                    f"分析区域限定已开启: {n_pings}×{n_samples} 样本"
-                )
-            else:
-                self.statusbar.set_status("分析区域限定已开启（需要底线）")
-        else:
-            self.statusbar.set_status("分析区域限定已关闭")
-
-    def _detect_schools(self):
-        if self._ds_Sv is None or self._config is None:
-            QMessageBox.warning(self, "警告", "请先加载数据")
-            return
-        # 同步 UI 参数到 config
-        self._config.setdefault("school_detection", {}).update(
-            self.proc_toolbar.get_school_config()
-        )
-        self.pipeline_step.emit("鱼群检测")
-        self.statusbar.show_progress("检测鱼群...")
-        ds_for_detect = self._get_analysis_ds()
-        self._current_worker = DetectSchoolsWorker(ds_for_detect, self._config)
-        self._current_worker.finished.connect(self._on_schools_detected)
-        self._current_worker.error.connect(self._on_worker_error)
-        self._current_worker.start()
-
-    def _on_schools_detected(self, mask, df):
-        self._schools_mask = mask.values
-        self._schools_df = df
-        self.echogram.set_school_mask(self._schools_mask)
-        self.stats_dialog.update_schools(df)
-        self.statusbar.hide_progress()
-        self.statusbar.set_status(f"检测到 {len(df)} 个鱼群")
-
-        # 缓存鱼群状态
-        self._save_file_state()
-
-        for _, row in df.iterrows():
-            self.region_table.add_region(
-                name=f"鱼群 {int(row.get('school_id', 0))}",
-                region_type="鱼群",
-                ping_range=f"{row.get('ping_start', 0)}-{row.get('ping_end', 0)}",
-                depth_range=f"{row.get('depth_start', 0):.1f}-{row.get('depth_end', 0):.1f} m",
-                area=row.get("area", 0),
-                mean_sv=row.get("mean_sv", 0),
-            )
-
-        if getattr(self, "_run_all_chain", False):
-            QTimer.singleShot(200, self._compute_density)
-
-    def _compute_density(self):
-        if self._ds_Sv is None or self._config is None:
-            QMessageBox.warning(self, "警告", "请先加载数据")
-            return
-        # 同步 UI 参数到 config
-        density_ui = self.proc_toolbar.get_density_config()
-        self._config.setdefault("density", {}).update(density_ui)
-        self.pipeline_step.emit("密度估算")
-        schools_df = self._schools_df if self._schools_df is not None else pd.DataFrame()
-        self.statusbar.show_progress("计算密度...")
-        ds_for_density = self._get_analysis_ds()
-        self._current_worker = DensityWorker(schools_df, ds_for_density, self._config)
-        self._current_worker.finished.connect(self._on_density_computed)
-        self._current_worker.error.connect(self._on_worker_error)
-        self._current_worker.start()
-
-    def _on_density_computed(self, df):
-        self._density_df = df
-        self.stats_dialog.update_density(df)
-        self.statusbar.hide_progress()
-        self.statusbar.set_status("密度计算完成")
-        self._run_all_chain = False
-        self.pipeline_done.emit()
-
-    def _run_all(self):
-        if self._echodata is None or self._run_all_chain:
-            QMessageBox.warning(self, "警告", "请先加载文件")
-            return
-        self._run_all_chain = True
-        self._compute_sv()
-
-    def _show_stats(self):
-        """显示统计对话框"""
-        self.stats_dialog.show()
-        self.stats_dialog.raise_()
-        self.stats_dialog.activateWindow()
-
-    def _run_grid_analysis(self):
-        if self._ds_Sv is None or self._config is None:
-            QMessageBox.warning(self, "警告", "请先加载数据")
-            return
-        grid_cfg = self.proc_toolbar.get_grid_config()
-        density_cfg = self.proc_toolbar.get_density_config()
-        self.statusbar.show_progress("网格分析...")
-        self._current_worker = GridWorker(
-            self._get_analysis_ds(), self._surface_depth_m, grid_cfg, density_cfg
-        )
-        self._current_worker.finished.connect(self._on_grid_done)
-        self._current_worker.error.connect(self._on_worker_error)
-        self._current_worker.progress.connect(self.statusbar.set_status)
-        self._current_worker.start()
-
-    def _on_grid_done(self, df):
-        self._grid_df = df
-        self.stats_dialog.update_grid(df)
-        self.statusbar.hide_progress()
-        self.statusbar.set_status(f"网格分析完成: {len(df)} 个单元")
-        # 显示统计对话框
-        self._show_stats()
-
-    def _update_file_info(self, ds_Sv):
-        """更新状态栏文件信息"""
-        if ds_Sv is None:
-            return
-        info_parts = []
-        if "channel" in ds_Sv:
-            info_parts.append(str(ds_Sv["channel"].values[0]))
-        if "ping_time" in ds_Sv:
-            n_pings = len(ds_Sv["ping_time"])
-            info_parts.append(f"{n_pings} pings")
-        if "range_sample" in ds_Sv:
-            n_samples = len(ds_Sv["range_sample"])
-            info_parts.append(f"{n_samples} samples")
-        self.statusbar.set_status(" | ".join(info_parts))
-
-    # ═══════════════════════════════════════════════════════
-    # 交互
-    # ═══════════════════════════════════════════════════════
-
-    def _on_mode_changed(self, mode: MouseMode):
-        self._current_mode = mode
-        self.statusbar.set_status(f"模式: {mode.name}")
-
-    def _update_depth_at_cursor(self, ping: float, sample: float):
-        """将 sample index 转为实际深度(m)并更新状态栏"""
-        if self._ds_Sv is None:
-            return
-        if "echo_range" in self._ds_Sv:
-            er = self._ds_Sv["echo_range"]
-            if "channel" in er.dims:
-                er = er.isel(channel=0)
-            er_vals = er.values
-            if er_vals.ndim == 2:
-                er_vals = er_vals[:, 0]
-            idx = int(round(sample))
-            if 0 <= idx < len(er_vals):
-                self.statusbar.set_depth_info(float(er_vals[idx]))
-            else:
-                self.statusbar.set_depth_info(float('nan'))
-        else:
-            self.statusbar.set_depth_info(float('nan'))
-
-    def _on_region_selected(self, x1, y1, x2, y2):
-        if self._current_mode == MouseMode.SELECT_NOISE:
-            self._add_noise_region(x1, y1, x2, y2)
-        elif self._current_mode == MouseMode.INSPECT:
-            self._inspect_region(x1, y1, x2, y2)
-
-    def _add_noise_region(self, x1, y1, x2, y2):
-        if self._ds_Sv is None:
-            return
-        sv = squeeze_sv(self._ds_Sv["Sv"].values)
-        h, w = sv.shape
-
-        if self._noise_mask_manual is None:
-            self._noise_mask_manual = np.zeros((h, w), dtype=bool)
-
-        px1 = max(0, int(min(x1, x2)))
-        py1 = max(0, int(min(y1, y2)))
-        px2 = min(h, int(max(x1, x2)))
-        py2 = min(w, int(max(y1, y2)))
-
-        self._noise_mask_manual[px1:px2, py1:py2] = True
-        self._undo_stack.append(("noise_mask", self._noise_mask_manual.copy()))
-        self._redo_stack.clear()
-
-        self.echogram.set_noise_mask(self._noise_mask_manual)
-        self.region_table.add_region(
-            name="噪声区域", region_type="噪声",
-            ping_range=f"{px1}-{px2}", depth_range=f"{py1}-{py2}",
-            area=(px2 - px1) * (py2 - py1), mean_sv=0.0,
-        )
-        self._save_file_state()
-        self._apply_noise_params()
-
-    def _inspect_region(self, x1, y1, x2, y2):
-        if self._ds_Sv is None:
-            return
-        sv = squeeze_sv(self._ds_Sv["Sv"].values)
-
-        px1, px2 = int(min(x1, x2)), int(max(x1, x2))
-        py1, py2 = int(min(y1, y2)), int(max(y1, y2))
-        px1, py1 = max(0, px1), max(0, py1)
-        px2 = min(sv.shape[0], px2)
-        py2 = min(sv.shape[1], py2)
-
-        if px2 <= px1 or py2 <= py1:
-            return
-
-        region_data = sv[px1:px2, py1:py2]
-        valid = region_data[~np.isnan(region_data)]
-        if len(valid) == 0:
-            return
-
-        mean_sv = float(np.mean(valid))
-        self.region_table.add_region(
-            name="检查区域", region_type="检查",
-            ping_range=f"{px1}-{px2}", depth_range=f"{py1}-{py2}",
-            area=(px2 - px1) * (py2 - py1), mean_sv=mean_sv,
-        )
-        self.statusbar.set_status(f"区域 Sv 平均值: {mean_sv:.1f} dB")
-
-    def _on_region_deleted(self, region_id: int):
-        self.region_table.remove_region(region_id)
-
-    def _on_variable_selected(self, display_name: str):
-        # 变量列表显示 "Sv (原始)"，缓存 key 是 "Sv"
-        key = self._display_to_key.get(display_name, display_name)
-        data = self._variable_cache.get(key)
-        if data is not None:
-            self.echogram.set_data(data)
-
-    # ═══════════════════════════════════════════════════════
-    # 撤销/重做
-    # ═══════════════════════════════════════════════════════
-
-    def _undo(self):
-        if not self._undo_stack:
-            return
-        action_type, data = self._undo_stack.pop()
-        if action_type == "noise_mask":
-            current = self._noise_mask_manual.copy() if self._noise_mask_manual is not None else None
-            self._redo_stack.append(("noise_mask", current))
-            self._noise_mask_manual = data
-            self.echogram.set_noise_mask(data)
-            self.statusbar.set_status("已撤销")
-
-    def _redo(self):
-        if not self._redo_stack:
-            return
-        action_type, data = self._redo_stack.pop()
-        if action_type == "noise_mask":
-            current = self._noise_mask_manual.copy() if self._noise_mask_manual is not None else None
-            self._undo_stack.append(("noise_mask", current))
-            self._noise_mask_manual = data
-            self.echogram.set_noise_mask(data)
-            self.statusbar.set_status("已重做")
-
-    # ═══════════════════════════════════════════════════════
-    # 视图
-    # ═══════════════════════════════════════════════════════
-
-    def _reset_view(self):
-        self.echogram.reset_view()
-
-    def _fit_view(self):
-        self.echogram.reset_view()
-
-    def _clear_noise_regions(self):
-        self._noise_mask_manual = None
-        self.echogram.set_noise_mask(None)
-        self._save_file_state()
-        self.statusbar.set_status("已清除噪声区域")
-
-    def _clear_schools(self):
-        self._schools_mask = None
-        self._schools_df = None
-        self.echogram.set_school_mask(None)
-        self._save_file_state()
-        self.statusbar.set_status("已清除鱼群显示")
-
-    # ═══════════════════════════════════════════════════════
-    # 导出
-    # ═══════════════════════════════════════════════════════
-
-    def _export(self):
-        dlg = ExportDialog(self)
-        if dlg.exec() != ExportDialog.Accepted:
-            return
-
-        from src.core.export import export_all, export_density_to_csv, export_schools_to_csv
-        from src.core.utils import get_output_dir
-
-        formats = dlg.get_formats()
-        content = dlg.get_content()
-        if not formats:
-            QMessageBox.warning(self, "警告", "请至少选择一种导出格式")
-            return
-
-        output_dir = get_output_dir(self._config)
-        exported = []
-
-        # 按内容导出
-        if content.get("sv") and self._ds_Sv is not None:
-            from src.core.export import export_to_netcdf, export_sv_to_csv, export_to_excel
-            if "netcdf" in formats:
-                exported.append(export_to_netcdf(self._get_analysis_ds(), output_dir / "sv_data.nc"))
-            if "csv" in formats:
-                exported.append(export_sv_to_csv(self._get_analysis_ds(), output_dir / "sv_data.csv"))
-
-        if content.get("schools") and self._schools_df is not None and not self._schools_df.empty:
-            if "csv" in formats:
-                exported.append(export_schools_to_csv(self._schools_df, output_dir / "schools.csv"))
-
-        if content.get("density") and self._density_df is not None and not self._density_df.empty:
-            if "csv" in formats:
-                exported.append(export_density_to_csv(self._density_df, output_dir / "density.csv"))
-
-        if content.get("grid") and hasattr(self, '_grid_df') and self._grid_df is not None:
-            if "csv" in formats:
-                exported.append(export_density_to_csv(self._grid_df, output_dir / "grid_stats.csv"))
-
-        if "excel" in formats:
-            schools = self._schools_df if content.get("schools") else None
-            density = self._density_df if content.get("density") else None
-            from src.core.export import export_to_excel
-            exported.append(export_to_excel(schools, density, output_dir / "results.xlsx"))
-
-        self.statusbar.set_status(f"导出完成: {len(exported)} 个文件 → {output_dir}")
-
-    def _export_schools(self):
-        if self._schools_df is None or self._schools_df.empty:
-            QMessageBox.warning(self, "警告", "请先检测鱼群")
-            return
-        path, _ = QFileDialog.getSaveFileName(self, "导出鱼群 CSV", "", "CSV (*.csv)")
-        if path:
-            self._schools_df.to_csv(path, index=False, encoding="utf-8-sig")
-            self.statusbar.set_status(f"鱼群清单导出: {path}")
-
-    # ═══════════════════════════════════════════════════════
-    # 其他
-    # ═══════════════════════════════════════════════════════
-
-    def _show_about(self):
-        QMessageBox.about(self, "关于 Echogram",
-            "<h3>Echogram</h3>"
-            "<p>鱼类声学资源评估系统 v2.0</p>"
-            "<p>基于 echopype + PySide6 + OpenGL</p>"
-            "<p>参照 Echoview 界面设计</p>"
-            "<hr>"
-            "<p><b>功能:</b></p>"
-            "<ul>"
-            "<li>EK80 多频段 raw 数据批量导入</li>"
-            "<li>Sv 校准 + 噪声去除 + 底部检测</li>"
-            "<li>鱼群自动识别 (Echoview 算法)</li>"
-            "<li>密度/生物量估算</li>"
-            "<li>高性能 OpenGL echogram 渲染</li>"
-            "</ul>"
-        )
-
-    def _on_worker_error(self, msg):
-        self._run_all_chain = False
-        self.statusbar.hide_progress()
-        self.statusbar.set_status(f"错误: {msg}")
-        QMessageBox.critical(self, "处理错误", msg)
+    # -- Mixin methods split into handlers/ modules --
+    # FileMixin:       file import, batch, cache, switch, variable list
+    # ProcessingMixin:  Sv, noise, bottom, schools, integration
+    # AnalysisMixin:    quality, multifreq, single target, Sv stats, transect
+    # InteractionMixin: mouse, region, undo/redo, view, export
