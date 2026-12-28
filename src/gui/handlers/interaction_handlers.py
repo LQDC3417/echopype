@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from src.gui.i18n import T
+from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from src.core.utils import squeeze_sv
@@ -34,7 +35,7 @@ class InteractionMixin:
         idx = combo.findData(self._current_channel)
         self.plot_card.set_title_channel(combo.itemText(idx) if idx >= 0 else self._current_channel)
 
-    def _on_pipeline_variable_switched(self, key):
+    def _on_sv_variable_switched(self, key):
         if key in self._variable_cache:
             self.variable_list.setCurrentRow(1 if key == "Sv_corrected" else 0)
 
@@ -154,12 +155,13 @@ class InteractionMixin:
         key = self._display_to_key.get(display_name, display_name)
         data = self._variable_cache.get(key)
         if data is not None:
+            if hasattr(self, "plot_card"):
+                corrected = key == "Sv_corrected"
+                with QSignalBlocker(self.variable_list):
+                    self.variable_list.setCurrentRow(1 if corrected else 0)
+                self.plot_card.set_sv_variable(corrected)
             self.echogram.set_data(data)
             self._set_canvas_has_data(True)
-            if hasattr(self, "pipeline_strip"):
-                corrected = key == "Sv_corrected"
-                self.pipeline_strip.set_sv_variable(corrected)
-                self.plot_card.probe.set_sv_label(corrected)
 
     # ═══════════════════════════════════════════════════════
     # 撤销/重做

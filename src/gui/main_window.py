@@ -25,7 +25,6 @@ from src.gui.region_panel import RegionBrowserWidget
 from src.gui.stats_dialog import StatsDialog
 from src.gui.status_bar import MainStatusBar
 from src.gui.toolbars import MainToolBar, MouseMode
-from src.gui.pipeline_strip import PipelineStripWidget
 from src.gui.plot_card import EchogramPlotCard
 from src.gui.empty_state import EmptyStateWidget
 from src.gui.workers import MergeFilesWorker
@@ -145,6 +144,8 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
 
         # 流水线信号
         self.pipeline_step.connect(self.statusbar.set_step)
+        self.pipeline_step.connect(self._message_text.appendPlainText)
+        self.pipeline_done.connect(lambda: self._message_text.appendPlainText(T("pipeline_complete")))
 
     def closeEvent(self, event):
         """后台任务运行时延迟关闭，避免阻塞 UI 或销毁活跃 QThread。"""
@@ -320,6 +321,8 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
 
         data_menu = mb.addMenu("数据")
         self._data_menu_actions = {
+            "sv": self._act(T("step_sv"), lambda: self._show_processing_dialog("sv")),
+            "bottom": self._act(T("step_bottom"), lambda: self._show_processing_dialog("bottom")),
             "noise": self._act("噪声去除...", lambda: self._show_processing_dialog("noise")),
             "schools": self._act("鱼群检测...", lambda: self._show_processing_dialog("schools")),
             "integration": self._act("回声积分...", lambda: self._show_processing_dialog("integration")),
@@ -566,6 +569,8 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         if self._current_worker is not None and self._current_worker.isRunning():
             self.statusbar.set_status("请等待当前后台任务完成后再执行新的数据处理")
             return
+        self.dock_right.show()
+        self.dock_right.raise_()
         self.property_panel.show_task(kind)
 
     # ═══════════════════════════════════════════════════════
@@ -595,9 +600,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         central_layout.setContentsMargins(0, 0, 0, 0)
         central_layout.setSpacing(0)
         self.view_tabs.tabBar().hide()
-        self.pipeline_strip = PipelineStripWidget()
-        self.plot_card = EchogramPlotCard(self.echogram)
-        central_layout.addWidget(self.pipeline_strip)
+        self.plot_card = EchogramPlotCard(self.echogram, probe_reader=self._on_probe_moved)
         central_layout.addWidget(self.plot_card, 1)
         self._canvas_empty = EmptyStateWidget()
         self._canvas_empty.import_clicked.connect(self._new_project)
@@ -664,47 +667,8 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
 
     def _set_canvas_has_data(self, has_data: bool) -> None:
         self._canvas_empty.setVisible(not has_data)
-        self.pipeline_strip.setVisible(has_data)
         self.plot_card.setVisible(has_data)
         self.nav_bar.setVisible(has_data)
-
-    def _on_pipeline_node_clicked(self, key):
-        self.dock_right.show()
-        self.dock_right.raise_()
-        self.property_panel.show_task(key.removeprefix("step_"))
-
-    def _refresh_pipeline(self, ds, worker):
-        from src.gui.workers import (
-            ComputeSvWorker, NoiseRemovalWorker, DetectSeafloorWorker,
-            DetectSchoolsWorker, IntegrationWorker,
-        )
-
-        busy = worker is not None and worker.isRunning()
-        self.echo_toolbar._run_act.setEnabled(not busy and ds is not None)
-        path = getattr(self, "_current_project_path", None)
-        self.echo_toolbar.set_project_name(Path(path).name if path else "")
-        if ds is None:
-            self.pipeline_strip.reset_steps()
-            return
-        n = ds.sizes.get("ping_time", 0)
-        steps = (
-            ("sv", ComputeSvWorker, True, f"{n:,} pings"),
-            ("noise", NoiseRemovalWorker, "Sv_corrected" in ds, ""),
-            ("bottom", DetectSeafloorWorker, self._bottom_line is not None, ""),
-            ("schools", DetectSchoolsWorker, self._schools_df is not None,
-             str(len(self._schools_df)) if self._schools_df is not None else ""),
-            ("integration", IntegrationWorker, self._integration_df is not None,
-             str(len(self._integration_df)) if self._integration_df is not None else ""),
-        )
-        for name, worker_type, done, detail in steps:
-            current = name not in self._stale_results and name not in self._incomplete_results
-            state = "done" if done and current else "idle"
-            if busy and isinstance(worker, worker_type):
-                state, detail = "active", ""
-            self.pipeline_strip.set_step(name, state, detail)
-        self.pipeline_strip.set_analysis_region(
-            self._surface_depth_m if self._analysis_region_enabled else None
-        )
 
     def _show_bottom_on_first_region(self) -> None:
         self._bottom_tabs.setCurrentIndex(0)
@@ -754,8 +718,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.echo_toolbar.redo_clicked.connect(self._redo)
         self.echo_toolbar.run_clicked.connect(self._run_all)
         self.echo_toolbar.colormap_changed.connect(self._on_toolbar_colormap_changed)
-        self.pipeline_strip.step_clicked.connect(self._on_pipeline_node_clicked)
-        self.pipeline_strip.variable_switched.connect(self._on_pipeline_variable_switched)
+        self.plot_card.variable_switched.connect(self._on_sv_variable_switched)
         self.echogram.data_changed.connect(self._on_canvas_data_changed)
 
         # Echogram 工具栏
@@ -787,14 +750,12 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
 
         # Echogram 交互
         self.echogram.mouse_moved.connect(self.statusbar.set_coords)
-        self.echogram.mouse_moved.connect(self._on_probe_moved)
         self.echogram.region_selected.connect(self._on_region_selected)
         self.echogram.line_edited.connect(self._on_line_edited)
         self.echogram.line_undo_recorded.connect(self._on_line_undo_recorded)
         self.echogram.line_undone.connect(self._on_renderer_line_undone)
         self.echogram.line_redone.connect(self._on_renderer_line_redone)
         self.echogram.sv_at_cursor.connect(self.statusbar.set_sv)
-        self.echogram.sv_at_cursor.connect(lambda x, y, sv: self.plot_card.probe.set_sv(sv))
         self.echogram.zoom_changed.connect(self.statusbar.set_zoom_info)
         self.echogram.zoom_changed.connect(self._update_nav_bar)
 
@@ -940,6 +901,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         if hasattr(worker, "deleteLater"):
             worker.deleteLater()
         self._current_worker = None
+        self.statusbar.set_step("")
         if hasattr(self, "property_panel"):
             self.property_panel.processing.setEnabled(True)
         self._refresh_workbench()
@@ -1038,7 +1000,13 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
             return
         ds = self._ds_Sv
         worker = self._current_worker
-        self._refresh_pipeline(ds, worker)
+        busy = worker is not None and worker.isRunning()
+        self.echo_toolbar._run_act.setEnabled(not busy and ds is not None)
+        path = getattr(self, "_current_project_path", None)
+        self.echo_toolbar.set_project_name(Path(path).name if path else "")
+        self.plot_card.set_analysis_region(
+            self._surface_depth_m if ds is not None and self._analysis_region_enabled else None
+        )
         labels = {"noise": "去噪", "bottom": "底线", "schools": "鱼群", "integration": "积分", "real_sed": "SED"}
         cfg = (self._config or {}).get("integration", {})
         details = ""
@@ -1050,7 +1018,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
                        f"EDSU：{cfg.get('esu_size', 500)} {cfg.get('esu_type', 'pings')} · 层宽 {cfg.get('layer_width', 5)} m")
         self.left_panel.update_survey(
             getattr(self, "_current_raw_files", ()), self._config, has_data=ds is not None,
-            busy=worker is not None and worker.isRunning(),
+            busy=busy,
             project_path=getattr(self, "_current_project_path", None),
             has_results=self._integration_df is not None or self._schools_df is not None,
             stale_results=[labels.get(k, k) for k in sorted(self._stale_results)], status_text=details,

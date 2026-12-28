@@ -572,6 +572,7 @@ _TEXTS = {
     # ── 网格分析错误 ──
 
     # ── 管线步骤名 ──
+    "pipeline_complete": {"zh": "处理流程已完成", "en": "Processing complete"},
     "pipeline_sv": {"zh": "计算 Sv", "en": "Compute Sv"},
     "pipeline_noise": {"zh": "噪声去除", "en": "Noise Removal"},
     "pipeline_bottom": {"zh": "底部检测", "en": "Bottom Detection"},
@@ -630,6 +631,8 @@ _TEXTS = {
     "step_schools_count_fmt": {"zh": "{n} 群", "en": "{n} schools"},
     "plot_title_fmt": {"zh": "深度 (m) · {channel} Volume Backscattering Strength Sv (dB re 1 m⁻¹)", "en": "Depth (m) · {channel} Volume Backscattering Strength Sv (dB re 1 m⁻¹)"},
     "plot_title_default": {"zh": "深度 (m) · Sv (dB re 1 m⁻¹)", "en": "Depth (m) · Sv (dB re 1 m⁻¹)"},
+    "probe_ping": {"zh": "Ping", "en": "Ping"},
+    "probe_depth": {"zh": "深度", "en": "Depth"},
     "probe_cursor": {"zh": "游标", "en": "Cursor"},
     "probe_cursor_fmt": {"zh": "Ping #{ping:,} · {depth:.2f} m", "en": "Ping #{ping:,} · {depth:.2f} m"},
     "probe_sv": {"zh": "Sv（去噪）", "en": "Sv (clean)"},

@@ -1204,7 +1204,21 @@ class PropertyPanel(QWidget):
             self.processing.school_group,
         ):
             proc_layout.addWidget(self._take_processing_widget(w))
-        apply_row = QVBoxLayout()
+        proc_layout.addWidget(self._make_export_panel())
+        proc_layout.addStretch()
+
+        # 只滚动参数组，底部两个操作始终留在当前任务页内。
+        self.proc_tab = QWidget()
+        tab_layout = QVBoxLayout(self.proc_tab)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
+        tab_layout.setSpacing(0)
+        self.proc_scroll = self._scroll_wrap(proc_page)
+        tab_layout.addWidget(self.proc_scroll, 1)
+        footer = QFrame()
+        footer.setObjectName("stickyBar")
+        apply_row = QVBoxLayout(footer)
+        apply_row.setContentsMargins(8, 8, 8, 8)
+        apply_row.setSpacing(5)
         self.btn_apply_current = QPushButton(T("btn_apply_current_short"))
         self.btn_apply_current.setToolTip(T("btn_apply_current_layer"))
         self.btn_apply_current.setObjectName("btnApplyCurrent")
@@ -1216,10 +1230,8 @@ class PropertyPanel(QWidget):
         self.btn_apply_all.clicked.connect(self.apply_all_clicked)
         apply_row.addWidget(self.btn_apply_current)
         apply_row.addWidget(self.btn_apply_all)
-        proc_layout.addLayout(apply_row)
-        proc_layout.addWidget(self._make_export_panel())
-        proc_layout.addStretch()
-        self._tabs.addTab(self._scroll_wrap(proc_page), T("task_processing"))
+        tab_layout.addWidget(footer)
+        self._tabs.addTab(self.proc_tab, T("task_processing"))
         self._tabs.setTabToolTip(0, T("tab_processing"))
 
         ei_page = QWidget()
@@ -1412,7 +1424,8 @@ class PropertyPanel(QWidget):
         if group:
             section = self._sections[getattr(self.processing, f"{group}_group")]
             section.set_expanded(True)
-            self._tabs.currentWidget().ensureWidgetVisible(section.header)
+            scroll = self.proc_scroll if tab_index == 0 else self._tabs.currentWidget()
+            scroll.ensureWidgetVisible(section.header)
 
     def save_settings(self):
         self.processing.save_settings()

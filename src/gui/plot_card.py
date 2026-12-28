@@ -4,10 +4,11 @@
 """
 
 import numpy as np
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QRect, QRectF, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QSizePolicy, QVBoxLayout, QWidget,
+    QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QSizePolicy,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 from src.core.utils import get_vertical_coords
@@ -85,6 +86,7 @@ class PingRulerWidget(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self._n_pings = 0
         self.legend_width = 0
+        self.scrollbar_width = 0
         self._view = (0.0, 1.0)
 
     def set_ping_count(self, n_pings: int):
@@ -106,7 +108,7 @@ class PingRulerWidget(QWidget):
         painter.setFont(QFont("Segoe UI", 8))
         start, end = self._view
         span = max(1e-6, end - start)
-        width = max(1, self.width() - self.legend_width)
+        width = max(1, self.width() - self.legend_width - self.scrollbar_width)
         painter.setClipRect(0, 0, width, self.height())
         n_ticks = max(1, min(6, width // 80, int(span * self._n_pings)))
         for i in range(n_ticks + 1):
@@ -129,100 +131,72 @@ class PingRulerWidget(QWidget):
 
 
 class ProbeOverlayCard(QWidget):
-    """声学图右上角的探针浮卡：游标 / Sv / GPS 三行。"""
-
-    content_changed = Signal()
+    """鼠标穿透的四行浮卡，狭窄时由状态栏承担读数。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("probeCard")
+        font = self.font()
+        font.setPixelSize(10)  # 独立嵌入画布时也保持紧凑；工作台字号由主题统一设置
+        self.setFont(font)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        # QWidget 子类默认不画 QSS 背景，必须显式开启
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        layout = QVBoxLayout(self)
-        # QWidget 子类布局不读取 QSS padding，显式留白以避开左侧 3px 青墨饰条
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.hide()
+        layout = QGridLayout(self)
         layout.setSizeConstraint(QLayout.SetNoConstraint)
         layout.setContentsMargins(11, 6, 10, 6)
-        layout.setSpacing(3)
+        layout.setHorizontalSpacing(8)
+        layout.setVerticalSpacing(3)
+        self._corrected = False
+        self._lbl_ping_cap, self.lbl_ping = self._row(layout, 0)
+        self._lbl_depth_cap, self.lbl_depth = self._row(layout, 1)
+        self._lbl_sv_cap, self.lbl_sv = self._row(layout, 2)
+        self._lbl_gps_cap, self.lbl_gps = self._row(layout, 3)
+        self.retranslate_ui()
 
-        self._lbl_cursor_cap, self.lbl_cursor = self._row(layout, T("probe_cursor"))
-        self._lbl_sv_cap, self.lbl_sv = self._row(layout, T("probe_sv"))
-        self._lbl_gps_cap, self.lbl_gps = self._row(layout, T("probe_gps"))
-        self._gps_row = layout.itemAt(layout.count() - 1).layout()
-        self.clear()
-
-    def _row(self, layout, caption) -> tuple[QLabel, QLabel]:
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        label = QLabel(caption, self)
+    def _row(self, layout, row):
+        label = QLabel(self)
         label.setObjectName("probeLabel")
-        label.setMinimumWidth(46)
-        value = QLabel("", self)
+        value = QLabel("--", self)
         value.setObjectName("probeValue")
         value.setProperty("mono", "true")
-        row.addWidget(label)
-        row.addWidget(value, 1)
-        layout.addLayout(row)
+        layout.addWidget(label, row, 0)
+        layout.addWidget(value, row, 1)
         return label, value
 
-    def fitted_size(self, available):
-        # 文字刚更新时 Qt 尚未处理 LayoutRequest，主动刷新嵌套行后再取尺寸。
-        margins = self.layout().contentsMargins()
-        gps_width = (margins.left() + margins.right() + self._lbl_gps_cap.minimumWidth()
-                     + self._gps_row.spacing() + self.lbl_gps.sizeHint().width())
-        self.lbl_gps.setVisible(gps_width <= available)
-        self._lbl_gps_cap.setVisible(gps_width <= available)
-        self.layout().activate()
-        return self.sizeHint()
-
-    def set_sv_label(self, corrected: bool = True):
-        """按当前显示的 Sv 变量切换第二行标签文案。"""
-        self._lbl_sv_cap.setText(T("probe_sv") if corrected else T("display_sv_raw"))
-        self.content_changed.emit()
-
-    def set_cursor(self, ping: int, depth: float):
-        self.lbl_cursor.setText(T("probe_cursor_fmt", ping=int(ping), depth=float(depth)))
-        self.content_changed.emit()
+    def set_sv_label(self, corrected: bool):
+        self._corrected = corrected
+        self._lbl_sv_cap.setText(T("display_sv_corrected" if corrected else "display_sv_raw"))
 
     def set_sv(self, sv: float):
-        self.lbl_sv.setText(T("probe_sv_fmt", sv=float(sv)))
-        self.content_changed.emit()
-
-    def set_gps(self, text: str):
-        self.lbl_gps.setText(text or "--")
-        self.content_changed.emit()
+        self.lbl_sv.setText(T("probe_sv_fmt", sv=sv) if np.isfinite(sv) else "--")
 
     def update_probe(self, ping: int, depth: float, sv: float | None = None, gps_text: str | None = None):
-        """兼容批量更新入口。"""
-        self.lbl_cursor.setText(T("probe_cursor_fmt", ping=int(ping), depth=float(depth)))
+        self.lbl_ping.setText(f"#{ping:,}")
+        self.lbl_depth.setText(f"{depth:.2f} m" if np.isfinite(depth) else "--")
         if sv is not None:
-            self.lbl_sv.setText(T("probe_sv_fmt", sv=float(sv)))
+            self.set_sv(sv)
         if gps_text is not None:
             self.lbl_gps.setText(gps_text or "--")
-        self.content_changed.emit()
 
     def clear(self):
-        """无数据时只留占位提示，卡片仍占位以免布局跳动。"""
-        self.lbl_cursor.setText(T("probe_empty"))
-        self.lbl_sv.setText("--")
-        self.lbl_gps.setText("--")
-        self.content_changed.emit()
-
-    def clear_probe(self):
-        """兼容清空入口。"""
-        self.clear()
+        self.hide()
+        for label in (self.lbl_ping, self.lbl_depth, self.lbl_sv, self.lbl_gps):
+            label.setText("--")
 
     def retranslate_ui(self):
-        self._lbl_cursor_cap.setText(T("probe_cursor"))
-        self._lbl_sv_cap.setText(T("probe_sv"))
+        self._lbl_ping_cap.setText(T("probe_ping"))
+        self._lbl_depth_cap.setText(T("probe_depth"))
+        self.set_sv_label(self._corrected)
         self._lbl_gps_cap.setText(T("probe_gps"))
-        self.clear()
 
 
 class EchogramPlotCard(QWidget):
     """声学图卡片：标题 + 左侧深度标尺 + 图 + 底部 ping 标尺 + 探针浮卡。"""
 
-    def __init__(self, echogram: QWidget, parent=None):
+    variable_switched = Signal(str)
+
+    def __init__(self, echogram: QWidget, parent=None, *, probe_reader=None):
         super().__init__(parent)
         self.setObjectName("plotCard")
         self._echogram = echogram
@@ -240,6 +214,33 @@ class EchogramPlotCard(QWidget):
         self.lbl_title.setObjectName("plotTitle")
         self.lbl_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         header_layout.addWidget(self.lbl_title, 1)
+        self._analysis_surface_m = None
+        self.region_badge = QLabel(header)
+        self.region_badge.setObjectName("analysisRegionBadge")
+        self.region_badge.hide()
+        header_layout.addWidget(self.region_badge)
+
+        segment = QFrame(header)
+        segment.setObjectName("varSegmented")
+        row = QHBoxLayout(segment)
+        row.setContentsMargins(2, 1, 2, 1)
+        row.setSpacing(1)
+        self._var_group = QButtonGroup(segment)
+        self.btn_sv_raw = QToolButton(segment)
+        self.btn_sv_clean = QToolButton(segment)
+        for button, key in ((self.btn_sv_raw, "display_sv_raw"),
+                            (self.btn_sv_clean, "display_sv_corrected")):
+            button.setText(T(key))
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            self._var_group.addButton(button)
+            row.addWidget(button)
+        self.btn_sv_raw.setChecked(True)
+        self.btn_sv_clean.setEnabled(False)
+        self.btn_sv_clean.toggled.connect(
+            lambda checked: self.variable_switched.emit("Sv_corrected" if checked else "Sv")
+        )
+        header_layout.addWidget(segment)
         outer.addWidget(header)
 
         # ── 图区：深度标尺 + 声学图 ──
@@ -265,12 +266,32 @@ class EchogramPlotCard(QWidget):
         outer.addWidget(body, 1)
 
         self.probe = ProbeOverlayCard(self._echogram)
-        self.probe.content_changed.connect(self._place_probe)
+        # 主窗口提供逐 ping 的物理深度和 GPS；独立画布回退到标尺剖面。
+        echogram.mouse_moved.connect(probe_reader or self._read_profile)
+        echogram.sv_at_cursor.connect(lambda x, y, sv: self.probe.set_sv(sv))
+        echogram.hover_changed.connect(self._place_probe)
         echogram.zoom_changed.connect(self.sync_from_renderer)
         echogram.data_changed.connect(self._reset_profile)
         self.sync_from_renderer()
 
     # ── 数据同步 ────────────────────────────────────────────
+
+    def set_analysis_region(self, surface_m: float | None):
+        self._analysis_surface_m = surface_m
+        text = T("step_analysis_region_fmt", surface=surface_m) if surface_m is not None else ""
+        self.region_badge.setText(text)
+        self.region_badge.setToolTip(text)
+        self.region_badge.setVisible(surface_m is not None)
+
+    def set_clean_enabled(self, enabled: bool):
+        self.btn_sv_clean.setEnabled(enabled)
+        if not enabled:
+            self.set_sv_variable(False)
+
+    def set_sv_variable(self, corrected: bool):
+        with QSignalBlocker(self.btn_sv_clean), QSignalBlocker(self.btn_sv_raw):
+            (self.btn_sv_clean if corrected else self.btn_sv_raw).setChecked(True)
+        self.probe.set_sv_label(corrected)
 
     def set_title_channel(self, channel: str | None):
         if channel:
@@ -295,28 +316,53 @@ class EchogramPlotCard(QWidget):
         top = renderer._offset_y / height
         self.depth_ruler.set_data_band(top, top + renderer._zoom_y * renderer._n_samples / height)
         self.ping_ruler.legend_width = renderer.legend.width()
+        bar = renderer.vertical_scrollbar
+        self.ping_ruler.scrollbar_width = 0 if bar.isHidden() else bar.width()
         self.ping_ruler.set_ping_count(renderer.get_ping_count())
         self.ping_ruler.set_view_ratio(*renderer.get_view_ratio())
-        self._place_probe()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.sync_from_renderer()
 
-    def _place_probe(self):
-        rect = self._echogram._plot_rect()
-        available = max(0, rect.width() - 24)
-        # 紧凑模式先省略 GPS，完整值仍在状态栏。极窄时收起浮卡并清空占位。
-        size = self.probe.fitted_size(available)
-        if size.width() > available or size.height() + 30 > rect.height():
+    def _read_profile(self, ping, sample):
+        profile = self.depth_ruler._profile
+        idx = round(sample)
+        depth = profile[idx] if profile is not None and 0 <= idx < len(profile) else np.nan
+        self.probe.update_probe(round(ping), depth)
+
+    def _place_probe(self, pos):
+        if pos is None:
             self.probe.hide()
-            self.probe.setGeometry(0, 0, 0, 0)
             return
-        right = self._echogram.width() - self._echogram.legend.width() - 12
-        self.probe.setGeometry(right - size.width(), 30, size.width(), size.height())
+        bounds = self._echogram._plot_rect().adjusted(12, 12, -12, -12)
+        # GPS 和深度可能在本次移动中改变列宽，先刷新布局再判断翻转方向。
+        self.probe.layout().activate()
+        size = self.probe.sizeHint()
+        if size.width() > bounds.width() or size.height() > bounds.height():
+            self.probe.hide()
+            self.probe.setGeometry(QRect())
+            return
+
+        def position(cursor, length, low, high):
+            start = cursor + 14
+            if start + length - 1 > high:
+                start = cursor - length - 14
+            return max(low, min(start, high - length + 1))
+
+        x = position(pos.x(), size.width(), bounds.left(), bounds.right())
+        y = position(pos.y(), size.height(), bounds.top(), bounds.bottom())
+        rect = QRect(x, y, size.width(), size.height())
+        if rect.contains(pos):
+            self.probe.hide()
+            return
+        self.probe.setGeometry(rect)
         self.probe.show()
         self.probe.raise_()
 
     def retranslate_ui(self):
         self.lbl_title.setText(T("plot_title_default"))
+        self.btn_sv_raw.setText(T("display_sv_raw"))
+        self.btn_sv_clean.setText(T("display_sv_corrected"))
+        self.set_analysis_region(self._analysis_surface_m)
         self.probe.retranslate_ui()

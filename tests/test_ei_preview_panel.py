@@ -81,7 +81,7 @@ def test_task_pages_fit_sidebar_and_file_info_stays_visible(qapp, language):
         for index in range(panel._tabs.count()):
             panel._tabs.setCurrentIndex(index)
             qapp.processEvents()
-            scroll = panel._tabs.widget(index)
+            scroll = panel.proc_scroll if index == 0 else panel._tabs.widget(index)
             assert scroll.horizontalScrollBar().maximum() == 0, f"tab {index} overflows"
         panel.show_task("file_info")
         qapp.processEvents()

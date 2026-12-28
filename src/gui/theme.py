@@ -140,21 +140,10 @@ QToolButton#btnDisplaySv::menu-indicator, QToolButton#btnPanels::menu-indicator 
     font-weight: 600;
 }
 
-/* 流水线步骤条：浅灰底，节点为白底描边胶囊 */
-QWidget#pipelineStrip { background-color: $bg_subtle; border-bottom: 1px solid $border; }
-QLabel#stepNode {
-    color: $text_secondary; font-size: 11px;
-    background-color: #FFFFFF; border: 1px solid #D7DFE7;
-    border-radius: 2px; padding: 2px 6px;
+QLabel#analysisRegionBadge {
+    color: #0E7480; background-color: #E6F4F6; font-size: 11px;
+    border-radius: 3px; padding: 3px 6px;
 }
-QLabel#stepNode[state="done"] { color: $accent; background-color: #FFFFFF; border: 1px solid #D7DFE7; }
-QLabel#stepNode[state="active"] {
-    color: #0E7480; background-color: #E6F4F6;
-    border: 1px solid #0E7480; font-weight: 600;
-}
-QLabel#stepNode[state="idle"] { color: $text_muted; background-color: #FFFFFF; }
-QLabel#stepArrow { color: $text_muted; font-size: 11px; }
-QLabel#pipelineMeta { color: #0E7480; font-size: 11px; font-weight: 500; }
 
 /* Sv 变量切换：凹槽内的分段按钮，弱化默认按钮观感 */
 #varSegmented {
@@ -171,6 +160,7 @@ QLabel#pipelineMeta { color: #0E7480; font-size: 11px; font-weight: 500; }
     font-size: 11px;
 }
 #varSegmented QToolButton:hover { color: $text_primary; }
+#varSegmented QToolButton:disabled { color: $text_muted; }
 #varSegmented QToolButton:checked {
     background-color: #FFFFFF;
     color: #0E7480;
@@ -189,7 +179,7 @@ QWidget#probeCard {
     border-left: 3px solid #0E7480;
     border-radius: 2px;
 }
-QLabel#probeLabel { color: $text_muted; font-size: 11px; }
+QLabel#probeLabel { color: $text_secondary; font-size: 11px; }
 QLabel#probeValue { color: $text_primary; font-size: 11px; }
 QWidget#depthRuler, QWidget#pingRuler { background-color: $bg_canvas; }
 
@@ -372,6 +362,11 @@ QDockWidget::close-button, QDockWidget::float-button {
 QDockWidget::close-button { image: $close; }
 QDockWidget::close-button:hover, QDockWidget::float-button:hover { background-color: $bg_control_hover; }
 QScrollBar:vertical { background-color: $bg_subtle; width: 9px; margin: 0; }
+QScrollBar#echogramScroll:vertical { width: 12px; background-color: #EDF2F6; }
+QScrollBar#echogramScroll::handle:vertical {
+    background-color: #9AAEBE; border: 2px solid #EDF2F6; border-radius: 5px;
+}
+QScrollBar#echogramScroll::handle:vertical:hover { background-color: #507D8B; }
 QScrollBar:horizontal { background-color: $bg_subtle; height: 9px; margin: 0; }
 QScrollBar::handle:vertical, QScrollBar::handle:horizontal { background-color: $border_strong; border-radius: 4px; }
 QScrollBar::handle:vertical { min-height: 30px; }

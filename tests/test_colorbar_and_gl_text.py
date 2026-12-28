@@ -11,6 +11,7 @@ import pytest
 import xarray as xr
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QFont, QMouseEvent, QResizeEvent, QWheelEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from src.gui.i18n import T, get_language, set_language
@@ -93,7 +94,14 @@ def test_card_tracks_physical_profile_and_view(renderer):
             QApplication.processEvents()
             legend = renderer.legend
             assert card.ping_ruler.legend_width == legend.width()
-            assert card.ping_ruler.width() - legend.width() == renderer._plot_rect().width()
+            bar = renderer.vertical_scrollbar
+            inset = 0 if bar.isHidden() else bar.width()
+            assert card.ping_ruler.scrollbar_width == inset
+            assert card.ping_ruler.width() - legend.width() - inset == renderer._plot_rect().width()
+            pos = QPointF(12, 12)
+            QApplication.sendEvent(renderer, QMouseEvent(
+                QEvent.MouseMove, pos, pos, Qt.NoButton, Qt.NoButton, Qt.NoModifier
+            ))
             assert card.depth_ruler.height() == renderer.height()
             assert card.ping_ruler._n_pings == 120
             assert not card.probe.geometry().intersects(legend.geometry())
@@ -115,6 +123,9 @@ def test_card_tracks_physical_profile_and_view(renderer):
                 ))
             top, bottom = card.depth_ruler._band
             assert top < old_top
+            assert bar.value() / (bar.maximum() + bar.pageStep()) == pytest.approx(
+                renderer.get_vertical_view_ratio()[0], abs=1e-6
+            )
             assert top == pytest.approx(renderer._offset_y / renderer.height())
             assert bottom == pytest.approx(top + 40 * renderer._zoom_y / renderer.height())
         renderer.reset_view()
@@ -168,3 +179,70 @@ def test_paint_uses_one_painter_and_cleans_native_state(renderer, monkeypatch):
     renderer.set_show_overlay_text(False)
     renderer.paintGL()
     calls.overlay.assert_called_once_with(calls.painter)
+
+def test_vertical_scrollbar_tracks_view_without_changing_zoom(renderer):
+    card = EchogramPlotCard(renderer)
+    card.resize(900, 480)
+    card.show()
+    try:
+        QApplication.processEvents()
+        bar = renderer.vertical_scrollbar
+        assert bar.isHidden()
+        assert renderer.get_vertical_view_ratio() == pytest.approx((0, 1))
+        assert renderer._plot_rect().right() + 1 == renderer.legend.x()
+        changes = []
+        bar.valueChanged.connect(changes.append)
+        for _ in range(16):
+            zoom(renderer)
+        assert not changes and bar.isVisible()
+        assert renderer._plot_rect().right() + 1 == bar.x()
+        assert bar.geometry().right() + 1 == renderer.legend.x()
+        assert bar.height() == renderer.height() and bar.y() == 0
+        assert card.ping_ruler.scrollbar_width == bar.width()
+        scale = renderer._zoom_x, renderer._zoom_y
+        span = renderer.height() / (renderer._zoom_y * renderer._n_samples)
+        assert bar.pageStep() / (bar.maximum() + bar.pageStep()) == pytest.approx(span, abs=1e-6)
+        start, end = renderer.get_vertical_view_ratio()
+        grip = QPoint(bar.width() // 2, round((start + end) * bar.height() / 2))
+        drag = grip + QPoint(0, 32)
+        QTest.mousePress(bar, Qt.LeftButton, pos=grip)
+        assert bar.isSliderDown()
+        QTest.mouseMove(bar, drag)
+        QTest.mouseRelease(bar, Qt.LeftButton, pos=drag)
+        assert changes and renderer.get_vertical_view_ratio()[0] > start
+        assert card.depth_ruler._band[0] == pytest.approx(-renderer.get_vertical_view_ratio()[0] / span)
+        assert (renderer._zoom_x, renderer._zoom_y) == scale
+        changes.clear()
+        for value in (0, bar.maximum() // 2, bar.maximum()):
+            bar.setValue(value)
+            start = value / bar.maximum() * (1 - span)
+            assert renderer.get_vertical_view_ratio() == pytest.approx((start, start + span))
+            assert card.depth_ruler._band == pytest.approx((-start / span, (1-start) / span))
+            assert (renderer._zoom_x, renderer._zoom_y) == scale
+        assert changes == [0, bar.maximum() // 2, bar.maximum()]
+        renderer.set_vertical_view_ratio(-1, 0)
+        assert bar.value() == 0
+        renderer.set_vertical_view_ratio(1, 2)
+        assert bar.value() == bar.maximum()
+        assert len(changes) == 3
+        card.resize(680, 350)
+        QApplication.processEvents()
+        assert renderer.get_vertical_view_ratio() == pytest.approx((1-span, 1))
+        assert bar.geometry().right() + 1 == renderer.legend.x()
+        assert bar.height() == renderer.height()
+        renderer.reset_view()
+        assert bar.isHidden() and not card.ping_ruler.scrollbar_width
+        assert renderer._plot_rect().right() + 1 == renderer.legend.x()
+        assert not bar.maximum() and len(changes) == 3
+        zoom(renderer)
+        assert bar.isVisible()
+        pt = QPointF(125, 85)
+        renderer.wheelEvent(QWheelEvent(pt, pt, QPoint(), QPoint(0, -120), Qt.NoButton,
+                                        Qt.NoModifier, Qt.NoScrollPhase, False))
+        assert bar.isHidden() and not card.ping_ruler.scrollbar_width
+        assert renderer.get_vertical_view_ratio() == pytest.approx((0, 1))
+        assert renderer.get_view_ratio() == pytest.approx((0, 1))
+        assert len(changes) == 3
+    finally:
+        card.close()
+        renderer.setParent(None)

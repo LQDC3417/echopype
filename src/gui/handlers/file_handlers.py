@@ -883,12 +883,11 @@ class FileMixin:
             self._display_to_key[T("display_sv_corrected")] = "Sv_corrected"
             self.variable_list.add_variable("Sv_corrected", sv_c, T("display_sv_corrected"))
 
-        if hasattr(self, "pipeline_strip"):
+        if hasattr(self, "plot_card"):
             clean = "Sv_corrected" in ds_Sv
-            self.pipeline_strip.set_clean_enabled(clean)
+            self.plot_card.set_clean_enabled(clean)
             self.variable_list.setCurrentRow(1 if clean else 0)
-            self.pipeline_strip.set_sv_variable(clean)
-            self.plot_card.probe.set_sv_label(clean)
+            self.plot_card.set_sv_variable(clean)
 
     def _refresh_channel_list(self, ds_Sv):
         # 通道列表始终从全通道数据读取，显示标签保留原始 channel ID。

@@ -8,9 +8,9 @@ os.environ.setdefault("QT_OPENGL", "software")
 import numpy as np
 import pandas as pd
 import pytest
-from PySide6.QtCore import Qt, QSettings
-from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QApplication, QDockWidget, QToolBar
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QSettings
+from PySide6.QtGui import QAction, QEnterEvent, QKeySequence, QMouseEvent, QWheelEvent
+from PySide6.QtWidgets import QApplication, QDockWidget, QScrollArea, QToolBar, QWidget
 
 from src.gui import i18n
 from src.gui.i18n import T
@@ -202,20 +202,24 @@ def test_mode_segmented_sync_and_single_emit(window):
     assert len(emitted) == 2 and emitted[-1].value == 1
 
 
-def test_pipeline_strip_contract_variable_sync_and_compact(window, app):
+def test_plot_header_variable_sync_and_region(window, app):
     import xarray as xr
 
-    strip = window.pipeline_strip
+    assert not hasattr(window, "pipeline_strip")
+    assert window.findChild(QWidget, "pipelineStrip") is None
+    card = window.plot_card
+    assert card.lbl_title.parentWidget().isAncestorOf(card.btn_sv_raw)
+    assert card.lbl_title.parentWidget().isAncestorOf(card.btn_sv_clean)
     emitted = []
-    strip.variable_switched.connect(emitted.append)
+    card.variable_switched.connect(emitted.append)
 
     # 仅原始 Sv 时去噪按钮禁用
     ds_raw = xr.Dataset({
         "Sv": (("ping_time", "range_sample"), np.full((6, 8), -65.0)),
     })
     window._update_variable_list(ds_raw)
-    assert not strip.btn_sv_clean.isEnabled()
-    assert strip.btn_sv_raw.isChecked()
+    assert not card.btn_sv_clean.isEnabled()
+    assert card.btn_sv_raw.isChecked()
 
     # 写入 Sv_corrected 后自动启用，且切换发射字符串信号并与 variable_list 双向同步
     ds_clean = xr.Dataset({
@@ -223,30 +227,61 @@ def test_pipeline_strip_contract_variable_sync_and_compact(window, app):
         "Sv_corrected": (("ping_time", "range_sample"), np.full((6, 8), -70.0)),
     })
     window._update_variable_list(ds_clean)
-    assert strip.btn_sv_clean.isEnabled()
-    assert strip.btn_sv_clean.isChecked()
+    assert card.btn_sv_clean.isEnabled()
+    assert card.btn_sv_clean.isChecked()
     assert window.variable_list.currentItem().text() == T("display_sv_corrected")
 
-    strip.btn_sv_raw.click()
+    card.btn_sv_raw.click()
     assert emitted and emitted[-1] == "Sv"
     assert window.variable_list.currentItem().text() == T("display_sv_raw")
-    strip.btn_sv_clean.click()
+    card.btn_sv_clean.click()
     assert emitted[-1] == "Sv_corrected"
     assert window.variable_list.currentItem().text() == T("display_sv_corrected")
 
-    # 1440x860 下展示步骤摘要，1100x700 下自动进入紧凑模式（需切到工作区让流水线参与布局）
-    window._show_workspace_view()
-    strip.set_step("step_sv", "done", "420 pings")
-    window.resize(1440, 860)
-    app.processEvents()
-    assert "420 pings" in strip._nodes["step_sv"].text()
-    # 前序步骤传 None 保留摘要
-    strip.set_step("step_sv", "done", None)
-    assert "420 pings" in strip._nodes["step_sv"].text()
+    np.testing.assert_array_equal(window.echogram.get_data(), ds_clean.Sv_corrected.values)
+    window.variable_list.setCurrentRow(0)
+    assert card.btn_sv_raw.isChecked()
+    assert card.probe._lbl_sv_cap.text() == T("display_sv_raw")
+    np.testing.assert_array_equal(window.echogram.get_data(), ds_clean.Sv.values)
+    window.variable_list.setCurrentRow(1)
+    assert card.btn_sv_clean.isChecked()
+    assert card.probe._lbl_sv_cap.text() == T("display_sv_corrected")
+    assert emitted == ["Sv", "Sv_corrected"]
+    window._on_variable_selected("Sv")
+    assert window.variable_list.currentRow() == 0 and card.btn_sv_raw.isChecked()
+    card.btn_sv_clean.click()
+    np.testing.assert_array_equal(window.echogram.get_data(), ds_clean.Sv_corrected.values)
 
-    window.resize(1100, 700)
-    app.processEvents()
-    assert "420 pings" not in strip._nodes["step_sv"].text()
+    window._ds_Sv = ds_clean
+    window._surface_depth_m = 2.5
+    window._analysis_region_enabled = True
+    window._refresh_workbench()
+    for width in (1440, 1100):
+        window.resize(width, 700)
+        app.processEvents()
+        assert card.region_badge.isVisible()
+        assert card.region_badge.text() == T("step_analysis_region_fmt", surface=2.5)
+        assert card.region_badge.toolTip() == card.region_badge.text()
+        assert card.region_badge.width() >= card.region_badge.sizeHint().width()
+        assert card.btn_sv_clean.mapTo(card, QPoint()).x() > card.region_badge.x()
+    window._analysis_region_enabled = False
+    window._refresh_workbench()
+    assert card.region_badge.isHidden() and not card.region_badge.toolTip()
+    window._update_variable_list(ds_raw)
+    assert not card.btn_sv_clean.isEnabled() and card.btn_sv_raw.isChecked()
+    window.pipeline_step.emit(T("pipeline_sv"))
+    assert window.statusbar.lbl_step.text() == T("pipeline_sv")
+    window._report_step_result(T("msg_sv_computed"))
+    window.pipeline_done.emit()
+    log = window._message_text.toPlainText()
+    assert all(T(key) in log for key in ("pipeline_sv", "msg_sv_computed", "pipeline_complete"))
+
+
+def _hover(renderer, point):
+    pos = QPointF(point)
+    QApplication.sendEvent(renderer, QMouseEvent(
+        QEvent.MouseMove, pos, pos, Qt.NoButton, Qt.NoButton, Qt.NoModifier
+    ))
 
 
 def test_probe_overlay_margins_position_and_gps(window, app):
@@ -261,23 +296,56 @@ def test_probe_overlay_margins_position_and_gps(window, app):
     assert margins.left() >= 10
     assert margins.top() >= 6
     assert margins.bottom() >= 6
-    assert probe.y() >= 30
+    renderer = window.echogram
+    assert probe.testAttribute(Qt.WA_TransparentForMouseEvents)
+    assert probe.isHidden()
+    _hover(renderer, QPoint(50, 50))
+    assert probe.isHidden()
 
-    # 长文本更新后自动重对齐右边缘，不越界
+    # GPS 长文本更新后所有字段都应完整显示。
     window._ds_Sv = xr.Dataset({
         "Sv": (("ping_time", "range_sample"), np.zeros((10, 10))),
         "echo_range": (("ping_time", "range_sample"), np.tile(np.arange(10) * 5.0, (10, 1))),
         "latitude": (("ping_time",), np.linspace(26.5, 26.6, 10)),
         "longitude": (("ping_time",), np.linspace(119.6, 119.7, 10)),
     })
-    window._on_probe_moved(5, 4)
+    renderer.set_data(window._ds_Sv.Sv.values)
+    center = QPointF(renderer._plot_rect().center())
+    renderer.wheelEvent(QWheelEvent(center, center, QPoint(), QPoint(0, 360), Qt.NoButton,
+                                    Qt.NoModifier, Qt.NoScrollPhase, False))
+    rect = renderer._plot_rect()
+    point = QPoint(*map(round, renderer._data_to_screen(5, 4)))
+    _hover(renderer, point)
+    assert probe.isVisible()
+    assert probe.pos() == point + QPoint(14, 14)
+    assert probe.lbl_ping.text() == "#5"
+    assert probe.lbl_depth.text() == "20.00 m"
+    assert probe.lbl_sv.text() == "0.0 dB"
     app.processEvents()
     assert "26°" in probe.lbl_gps.text() and "119°" in probe.lbl_gps.text()
     assert "26°" in window.statusbar.lbl_gps.text()
     assert probe.x() + probe.width() + 12 <= window.echogram.legend.x()
-    for label in (probe.lbl_cursor, probe.lbl_sv, probe.lbl_gps):
+    for label in (probe.lbl_ping, probe.lbl_depth, probe.lbl_sv, probe.lbl_gps):
         assert label.isVisible()
         assert label.width() >= label.sizeHint().width()
+    edge = rect.bottomRight() - QPoint(12, 12)
+    _hover(renderer, edge)
+    assert probe.isVisible() and rect.contains(probe.geometry())
+    assert probe.geometry().right() < edge.x() and probe.geometry().bottom() < edge.y()
+    assert not probe.geometry().intersects(renderer.vertical_scrollbar.geometry())
+    assert not probe.geometry().intersects(renderer.legend.geometry())
+    for child in (renderer.legend, renderer.vertical_scrollbar):
+        _hover(renderer, point)
+        assert probe.isVisible()
+        _hover(renderer, child.geometry().center())
+        assert probe.isHidden()
+        _hover(renderer, point)
+        local = QPointF(child.rect().center())
+        QApplication.sendEvent(child, QEnterEvent(local, local, local))
+        assert probe.isHidden()
+    _hover(renderer, point)
+    QApplication.sendEvent(renderer, QEvent(QEvent.Leave))
+    assert probe.isHidden()
 
 
 def test_stats_filter_and_export_zarr(window, app):
@@ -308,20 +376,21 @@ def test_stats_filter_and_export_zarr(window, app):
     ed.close()
 
 
-def test_pipeline_reopens_collapsed_task_without_losing_inputs(window, app):
+def test_data_menu_reopens_collapsed_task_without_losing_inputs(window, app):
     panel = window.property_panel
     school = panel._sections[panel.processing.school_group]
     panel.processing.spin_min_threshold.setValue(-48.0)
     school.set_expanded(False)
     window.dock_right.hide()
-    window.pipeline_strip.step_clicked.emit("step_schools")
+    window._ds_Sv = object()
+    window._data_menu_actions["schools"].trigger()
     app.processEvents()
     assert window.dock_right.isVisible()
     assert school.is_expanded()
     assert panel.processing.spin_min_threshold.value() == -48.0
-    window.pipeline_strip.step_clicked.emit("step_integration")
+    window._data_menu_actions["integration"].trigger()
     assert panel._tabs.currentIndex() == 1
-    window.pipeline_strip.step_clicked.emit("step_bottom")
+    window._data_menu_actions["bottom"].trigger()
     assert panel._tabs.currentIndex() == 2
 
 
@@ -341,9 +410,37 @@ def test_channel_probe_and_toolbar_follow_active_data(window):
     assert window._current_channel == "B"
     assert window.plot_card.depth_ruler._max_depth == 7.
     window._on_probe_moved(1, 2)
-    assert "7.00 m" in window.plot_card.probe.lbl_cursor.text()
+    assert "7.00 m" in window.plot_card.probe.lbl_depth.text()
     window._apply_display_settings("gray", -72.25, -30.75)
     window.echo_toolbar.cmap_combo.setCurrentText("inferno")
     assert window.display_settings == {"colormap": "inferno", "vmin": -72.25, "vmax": -30.75}
     assert window.echogram._cmap_name == window.property_panel.display.combo_cmap.currentText()
     window._set_project_dirty(False)
+
+
+def test_processing_actions_stay_below_scroll_area(window, app):
+    panel = window.property_panel
+    panel.show_task("schools")
+    window.resize(1100, 540)
+    app.processEvents()
+    tab = panel._tabs.currentWidget()
+    scroll = tab.findChild(QScrollArea)
+    assert scroll is panel.proc_scroll
+    assert scroll.verticalScrollBar().maximum() > 0
+    buttons = (panel.btn_apply_current, panel.btn_apply_all)
+    assert [btn.objectName() for btn in buttons] == ["btnApplyCurrent", "btnApplyAll"]
+    positions = []
+    for value in (0, scroll.verticalScrollBar().maximum()):
+        scroll.verticalScrollBar().setValue(value)
+        app.processEvents()
+        bounds = []
+        for button in buttons:
+            assert button.isVisible() and tab.isAncestorOf(button) and not scroll.isAncestorOf(button)
+            box = QRect(button.mapTo(tab, QPoint()), button.size())
+            assert tab.rect().contains(box) and box.top() > scroll.geometry().bottom()
+            assert box.height() >= button.minimumSizeHint().height()
+            assert box.width() >= button.minimumSizeHint().width()
+            bounds.append(box)
+        assert bounds[0].bottom() < bounds[1].top()
+        positions.append(bounds)
+    assert positions[0] == positions[1]
