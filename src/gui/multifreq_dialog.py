@@ -8,9 +8,11 @@
 """
 
 import math
+from pathlib import Path
 
 import pandas as pd
 from src.gui.i18n import T
+from src.gui.theme import THEME_TOKENS
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
@@ -29,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.core.export import _atomic_file_target
 from src.core.multifreq import (
     compare_frequencies,
     get_channel_summary,
@@ -103,6 +106,7 @@ class MultifreqDialog(QDialog):
         self.summary_table.setColumnCount(4)
         self.summary_table.setHorizontalHeaderLabels(T("multifreq_summary_headers"))
         self.summary_table.setAlternatingRowColors(True)
+        self.summary_table.verticalHeader().hide()
         self.summary_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.summary_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.summary_table.horizontalHeader().setStretchLastSection(True)
@@ -126,7 +130,7 @@ class MultifreqDialog(QDialog):
         self.lbl_compare_hint = QLabel(T("multifreq_need_2channels"))
         self.lbl_compare_hint.setAlignment(Qt.AlignCenter)
         self.lbl_compare_hint.setStyleSheet(
-            "font-size: 13px; color: #5C6773; padding: 20px;"
+            f"font-size: 13px; color: {THEME_TOKENS['text_secondary']}; padding: 20px;"
         )
         self.lbl_compare_hint.setVisible(False)
         g_layout.addWidget(self.lbl_compare_hint)
@@ -135,6 +139,7 @@ class MultifreqDialog(QDialog):
         self.compare_table.setColumnCount(5)
         self.compare_table.setHorizontalHeaderLabels(T("multifreq_compare_headers"))
         self.compare_table.setAlternatingRowColors(True)
+        self.compare_table.verticalHeader().hide()
         self.compare_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.compare_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.compare_table.horizontalHeader().setStretchLastSection(True)
@@ -156,22 +161,22 @@ class MultifreqDialog(QDialog):
         config : dict
             分析配置参数
         """
-        # 通道摘要
-        self._summary_df = get_channel_summary(ds_Sv)
-        self._populate_summary_table(self._summary_df)
+        summary_df = get_channel_summary(ds_Sv)
+        compare_df = compare_frequencies(ds_Sv, config) if len(summary_df) >= 2 else pd.DataFrame()
+        self.load_results(summary_df, compare_df)
 
-        # 频率对比（需要至少 2 个通道）
-        n_channels = len(self._summary_df)
-        if n_channels >= 2:
-            self._compare_df = compare_frequencies(ds_Sv, config)
+    def load_results(self, summary_df, compare_df):
+        """显示后台线程已计算的通道摘要和频率对比。"""
+        self._summary_df = summary_df
+        self._compare_df = compare_df if compare_df is not None else pd.DataFrame()
+        self._populate_summary_table(self._summary_df)
+        has_comparison = len(self._summary_df) >= 2
+        if has_comparison:
             self._populate_compare_table(self._compare_df)
-            self.lbl_compare_hint.setVisible(False)
-            self.compare_table.setVisible(True)
         else:
-            self._compare_df = pd.DataFrame()
             self.compare_table.setRowCount(0)
-            self.lbl_compare_hint.setVisible(True)
-            self.compare_table.setVisible(False)
+        self.lbl_compare_hint.setVisible(not has_comparison)
+        self.compare_table.setVisible(has_comparison)
 
     def _populate_summary_table(self, df: pd.DataFrame):
         """填充通道摘要表格"""
@@ -216,7 +221,8 @@ class MultifreqDialog(QDialog):
             return
 
         try:
-            df.to_csv(file_path, index=False, encoding="utf-8-sig")
+            with _atomic_file_target(Path(file_path)) as tmp_path:
+                df.to_csv(tmp_path, index=False, encoding="utf-8-sig")
             QMessageBox.information(self, T("stats_export_success"), f"{file_path}")
         except Exception as e:
             QMessageBox.critical(self, T("stats_export_failed"), f"{e!s}")
@@ -238,7 +244,7 @@ class MultifreqDialog(QDialog):
             return
 
         try:
-            with pd.ExcelWriter(file_path) as writer:
+            with _atomic_file_target(Path(file_path)) as tmp_path, pd.ExcelWriter(tmp_path) as writer:
                 if has_summary:
                     self._summary_df.to_excel(writer, sheet_name=T("multifreq_tab_summary"), index=False)
                 if has_compare:

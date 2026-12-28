@@ -8,7 +8,7 @@ import pandas as pd
 from pathlib import Path
 
 from src.gui.i18n import T
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from src.core.ep_project import EpProject
@@ -306,7 +306,6 @@ class FileMixin:
                 self.echogram.clear_line_history()
         self.echogram.set_data(sv)
         self._set_canvas_has_data(True)
-        self.nav_bar.set_thumbnail(sv)
         self.echogram.set_bottom_line(self._bottom_line)
         self.echogram.set_noise_mask(self._noise_mask_manual)
         self.echogram.set_school_mask(self._schools_mask)
@@ -353,7 +352,8 @@ class FileMixin:
         self._analysis_region_enabled = False
         self.line_manager = LineManager()
         self.analysis_region = None
-        self.display_settings = {"colormap": "jet", "vmin": -90.0, "vmax": -30.0}
+        default_cmap = getattr(self, "default_colormap", "jet")
+        self.display_settings = {"colormap": default_cmap, "vmin": -90.0, "vmax": -30.0}
         self._active_line_id = LineManager.SURFACE_ID
         self._surface_depth_m = 2.0
         self._current_project_path = None
@@ -384,9 +384,9 @@ class FileMixin:
         if hasattr(self, "echogram") and hasattr(self.echogram, "clear_line_history"):
             self.echogram.clear_line_history()
         if hasattr(self, "echogram") and hasattr(self.echogram, "set_colormap"):
-            self.echogram.set_colormap("jet", -90.0, -30.0)
+            self.echogram.set_colormap(default_cmap, -90.0, -30.0)
         if hasattr(self, "_apply_display_settings"):
-            self._apply_display_settings("jet", -90.0, -30.0)
+            self._apply_display_settings(default_cmap, -90.0, -30.0)
         if hasattr(self, "echo_toolbar"):
             self.echo_toolbar.set_editable_lines(self.line_manager.editable_lines())
 
@@ -751,7 +751,6 @@ class FileMixin:
             corrected_sv = squeeze_sv(self._ds_Sv["Sv_corrected"].values)
             self.echogram.set_data(corrected_sv)
             self._set_canvas_has_data(True)
-            self.nav_bar.set_thumbnail(corrected_sv)
         self._stale_results.update(proj.processing_state.get("stale_results", ()))
         for name, value in (("schools", proj.schools_df), ("integration", proj.integration_df), ("real_sed", proj.sed_df)):
             if value is not None:
@@ -769,6 +768,7 @@ class FileMixin:
 
         self.statusbar.set_status(T("msg_project_opened", name=Path(self._current_project_path).name if self._current_project_path else ""))
         self._set_project_dirty(False)
+        self._refresh_workbench()
         if self._noise_enabled is None:
             self.property_panel.processing.chk_noise_enabled.setCheckState(Qt.PartiallyChecked)
             self.statusbar.set_status("旧项目未区分去噪策略与内存处理状态，请在重算去噪设置中明确选择后再运行快照重算")
@@ -842,9 +842,6 @@ class FileMixin:
         if hasattr(self.echogram, "set_file_sources"):
             sources = ds_Sv.source_file.values if "source_file" in ds_Sv else None
             self.echogram.set_file_sources(sources, ds_Sv.ping_time.values)
-        # 底部导航缩略图
-        if hasattr(self, "nav_bar"):
-            self.nav_bar.set_thumbnail(squeeze_sv(self._ds_Sv[display_var].values))
         self._update_file_info(ds_Sv)
         self._update_surface_line_render()
         log_memory_usage("load")
@@ -857,6 +854,13 @@ class FileMixin:
 
     def _update_variable_list(self, ds_Sv, sv_raw=None):
         """更新变量列表和缓存映射"""
+        # 刷新列表时由调用方统一 set_data，避免逐项选择导致重复上传纹理。
+        with QSignalBlocker(self.variable_list):
+            self._populate_variables(ds_Sv, sv_raw)
+
+        self._refresh_channel_list(ds_Sv)
+
+    def _populate_variables(self, ds_Sv, sv_raw):
         self.variable_list.clear_variables()
         self._variable_cache.clear()
         self._display_to_key.clear()
@@ -879,6 +883,14 @@ class FileMixin:
             self._display_to_key[T("display_sv_corrected")] = "Sv_corrected"
             self.variable_list.add_variable("Sv_corrected", sv_c, T("display_sv_corrected"))
 
+        if hasattr(self, "pipeline_strip"):
+            clean = "Sv_corrected" in ds_Sv
+            self.pipeline_strip.set_clean_enabled(clean)
+            self.variable_list.setCurrentRow(1 if clean else 0)
+            self.pipeline_strip.set_sv_variable(clean)
+            self.plot_card.probe.set_sv_label(clean)
+
+    def _refresh_channel_list(self, ds_Sv):
         # 通道列表始终从全通道数据读取，显示标签保留原始 channel ID。
         source = getattr(self, "_ds_Sv_all", None)
         if source is None:
@@ -901,6 +913,11 @@ class FileMixin:
             logger.exception("读取声学通道列表失败")
         if channels:
             self.property_panel.set_channels(channels)
+            combo = self.property_panel.processing.combo_channel
+            idx = combo.findData(self._current_channel)
+            if idx >= 0:
+                with QSignalBlocker(combo):
+                    combo.setCurrentIndex(idx)
 
     def _save_file_state(self):
         """保存当前文件状态到缓存"""

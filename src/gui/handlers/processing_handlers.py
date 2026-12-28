@@ -544,11 +544,17 @@ class ProcessingMixin:
             self.pipeline_done.emit()
 
     def _run_all(self):
-        if self._echodata is None or self._run_all_chain:
+        if self._run_all_chain or (self._current_worker and self._current_worker.isRunning()):
+            return
+        if self._ds_Sv is None and self._echodata is None:
             QMessageBox.warning(self, T("dialog_warning"), T("msg_import_first"))
             return
         self._run_all_chain = True
-        self._compute_sv()
+        # 已打开项目/合并数据直接从当前通道开始，避免重新计算时丢失通道状态。
+        if self._ds_Sv is not None:
+            self._apply_noise_params()
+        else:
+            self._compute_sv()
 
     def _show_stats(self):
         """显示统计对话框"""

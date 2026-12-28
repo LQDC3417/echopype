@@ -13,6 +13,7 @@ import math
 
 import pandas as pd
 from src.gui.i18n import T
+from src.gui.theme import THEME_TOKENS
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QBrush, QColor
 from PySide6.QtWidgets import (
@@ -116,8 +117,12 @@ class StatsDialog(QDialog):
         # 鱼群过滤
         filter_layout = QHBoxLayout()
         self.combo_school_filter = QComboBox()
-        self.combo_school_filter.addItems(["--", "ID", "Ping", "Depth", "Area", "Sv", "Depth"])
+        self.combo_school_filter.addItems(["--"] + T("school_headers"))
         self.combo_school_filter.setToolTip(T("stats_filter"))
+        # 列选择变化时按当前关键字重新过滤，否则切换列没有反应
+        self.combo_school_filter.currentIndexChanged.connect(
+            lambda _: self._on_school_filter_changed(self.edit_school_filter.text())
+        )
 
         self.edit_school_filter = QLineEdit()
         self.edit_school_filter.setPlaceholderText(T("stats_filter_placeholder"))
@@ -161,7 +166,7 @@ class StatsDialog(QDialog):
         layout.addLayout(summary_layout)
 
         self.integration_table = QTableWidget()
-        self.integration_table.setColumnCount(8)
+        self.integration_table.setColumnCount(len(T("integration_headers")))
         self.integration_table.setHorizontalHeaderLabels(T("integration_headers"))
         self.integration_table.horizontalHeader().setStretchLastSection(True)
         self.integration_table.setAlternatingRowColors(True)
@@ -179,6 +184,7 @@ class StatsDialog(QDialog):
         for col in range(3, 7):
             header.setSectionResizeMode(col, QHeaderView.Stretch)
         header.setSectionResizeMode(7, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(8, QHeaderView.ResizeToContents)
 
         layout.addWidget(self.integration_table, 1)
 
@@ -304,9 +310,9 @@ class StatsDialog(QDialog):
             item_sv.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             # 根据 Sv 值设置颜色
             if mean_sv > -40:
-                item_sv.setBackground(QBrush(QColor("#e6fffa")))
+                item_sv.setBackground(QBrush(QColor(THEME_TOKENS["ok_bg"])))
             elif mean_sv < -60:
-                item_sv.setBackground(QBrush(QColor("#fed7d7")))
+                item_sv.setBackground(QBrush(QColor(THEME_TOKENS["err_bg"])))
             self.school_table.setItem(i, 4, item_sv)
 
             # 中心深度
@@ -365,9 +371,9 @@ class StatsDialog(QDialog):
                 item = QTableWidgetItem(f"{mean_sv:.1f}")
                 item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if mean_sv > -40:
-                    item.setBackground(QBrush(QColor("#e6fffa")))
+                    item.setBackground(QBrush(QColor(THEME_TOKENS["ok_bg"])))
                 elif mean_sv < -60:
-                    item.setBackground(QBrush(QColor("#fed7d7")))
+                    item.setBackground(QBrush(QColor(THEME_TOKENS["err_bg"])))
                 self.integration_table.setItem(i, 3, item)
             else:
                 self.integration_table.setItem(i, 3, self._dash_item())
@@ -399,9 +405,9 @@ class StatsDialog(QDialog):
                 item_d = QTableWidgetItem(f"{density:.0f}")
                 item_d.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if density > 1000:
-                    item_d.setBackground(QBrush(QColor("#fed7d7")))
+                    item_d.setBackground(QBrush(QColor(THEME_TOKENS["err_bg"])))
                 elif density > 100:
-                    item_d.setBackground(QBrush(QColor("#fefcbf")))
+                    item_d.setBackground(QBrush(QColor(THEME_TOKENS["warn_bg"])))
                 self.integration_table.setItem(i, 8, item_d)
             else:
                 self.integration_table.setItem(i, 8, self._dash_item())
@@ -468,7 +474,7 @@ class StatsDialog(QDialog):
             item = QTableWidgetItem(str(nt))
             item.setTextAlignment(Qt.AlignCenter)
             if nt > 0:
-                item.setBackground(QBrush(QColor("#e6fffa")))
+                item.setBackground(QBrush(QColor(THEME_TOKENS["ok_bg"])))
             self.real_sed_table.setItem(i, 3, item)
 
             # 4-7 TS 统计
@@ -478,7 +484,7 @@ class StatsDialog(QDialog):
                     item = QTableWidgetItem(f"{val:.1f}")
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                     if col_idx == 4 and val > -40:
-                        item.setBackground(QBrush(QColor("#e6fffa")))
+                        item.setBackground(QBrush(QColor(THEME_TOKENS["ok_bg"])))
                 else:
                     item = self._dash_item()
                 self.real_sed_table.setItem(i, col_idx, item)

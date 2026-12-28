@@ -1,19 +1,4 @@
-"""主窗口 — Echoview 专业风格停靠布局
-
-┌──────────────────────────────────────────────────┐
-│ Menu Bar                                          │
-├──────────────────────────────────────────────────┤
-│ StandardToolBar | EchogramToolBar                 │
-├───────────┬──────────────────────┬───────────────┤
-│ [Dock]    │                      │ [Dock]        │
-│ 文件树    │    Echogram (GL)     │ 属性面板      │
-│ 变量列表  │                      │ 信息/参数/结果│
-├───────────┴──────────────────────┴───────────────┤
-│ [Dock] 区域表格 (可折叠)                          │
-├──────────────────────────────────────────────────┤
-│ Status Bar                                        │
-└──────────────────────────────────────────────────┘
-"""
+"""昼光工作台主窗口，保留项目、通道、分析与停靠布局的状态管理。"""
 
 import logging
 from pathlib import Path
@@ -23,19 +8,14 @@ from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QDockWidget,
     QApplication,
-    QFrame,
     QInputDialog,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QGridLayout,
     QTabWidget,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
-    QLabel,
-    QHBoxLayout,
 )
 
 from src.gui.i18n import T, set_language
@@ -44,7 +24,10 @@ from src.gui.property_panel import PropertyPanel
 from src.gui.region_panel import RegionBrowserWidget
 from src.gui.stats_dialog import StatsDialog
 from src.gui.status_bar import MainStatusBar
-from src.gui.toolbars import EchogramToolBar, MouseMode, StandardToolBar
+from src.gui.toolbars import MainToolBar, MouseMode
+from src.gui.pipeline_strip import PipelineStripWidget
+from src.gui.plot_card import EchogramPlotCard
+from src.gui.empty_state import EmptyStateWidget
 from src.gui.workers import MergeFilesWorker
 from src.viz.opengl_renderer import EchogramRenderer
 from src.core.lines import LineManager
@@ -88,6 +71,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
     """Echoview 风格主窗口 — 鱼类声学资源评估系统"""
 
     # 流水线进度信号
+    default_colormap = "viridis"
     pipeline_step = Signal(str)       # 步骤名称
     pipeline_done = Signal()          # 全部完成
 
@@ -111,7 +95,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self._surface_depth_m = 2.0  # 表线深度（米）
         self.line_manager = LineManager()
         self.analysis_region: AnalysisRegion | None = None
-        self.display_settings = {"colormap": "jet", "vmin": -90.0, "vmax": -30.0}
+        self.display_settings = {"colormap": self.default_colormap, "vmin": -90.0, "vmax": -30.0}
         self._active_line_id = LineManager.SURFACE_ID
         self._analysis_region_enabled = False  # 分析区域限定（仅控制 UI 渲染，不影响分析裁剪）
         self._schools_mask = None
@@ -196,7 +180,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         available = screen.availableGeometry() if screen else None
         width = available.width() if available else 1400
         height = available.height() if available else 900
-        self.setMinimumSize(min(1200, width), min(760, height))
+        self.setMinimumSize(min(1024, width), min(680, height))
         self.resize(min(1400, width), min(900, height))
 
     def _clamp_window_to_screen(self) -> None:
@@ -209,9 +193,9 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         available = screen.availableGeometry()
         if available.contains(geometry):
             return
-        width = min(max(self.width(), min(1200, available.width())), available.width())
-        height = min(max(self.height(), min(760, available.height())), available.height())
-        self.setMinimumSize(min(1200, available.width()), min(760, available.height()))
+        width = min(max(self.width(), min(1024, available.width())), available.width())
+        height = min(max(self.height(), min(680, available.height())), available.height())
+        self.setMinimumSize(min(1024, available.width()), min(680, available.height()))
         self.resize(width, height)
         x = min(max(geometry.x(), available.left()), available.right() - width + 1)
         y = min(max(geometry.y(), available.top()), available.bottom() - height + 1)
@@ -227,6 +211,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
                 self.restoreState(state)
         if not self._ui_settings.contains("ui/windowState") or not self._ui_persistence_enabled:
             self.dock_bottom.hide()
+            self.dock_left.hide()
         self._clamp_window_to_screen()
 
     def _save_ui_state(self) -> None:
@@ -282,10 +267,9 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
 
         # 最近打开的项目
         self._recent_menu = fm.addMenu(T("recent_projects"))
-        self._update_recent_menu()
 
         fm.addSeparator()
-        fm.addAction(self._act(T("open_config"), self._open_config))
+        fm.addAction(self._act(T("open_config"), self._open_config, "Ctrl+Shift+O"))
         fm.addAction(self._act(T("save_config"), self._save_config, "Ctrl+Shift+S"))
         fm.addSeparator()
         fm.addAction(self._act(T("menu_export"), self._export, "Ctrl+E"))
@@ -355,12 +339,15 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
 
         # ── 帮助 ──
         hm = mb.addMenu(T("menu_help"))
+        hm.addAction(self._act(T("welcome_title"), self._show_welcome))
         hm.addAction(self._act(T("about"), self._show_about))
 
     def _update_recent_menu(self):
         from src.gui.handlers.file_handlers import _load_recent
         self._recent_menu.clear()
         recent = _load_recent()
+        if hasattr(self, "_canvas_empty"):
+            self._canvas_empty.refresh_recent(recent)
         if not recent:
             action = self._recent_menu.addAction(T("recent_empty"))
             action.setEnabled(False)
@@ -419,6 +406,9 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
             return
         for dock in (self.dock_left, self.dock_right, self.dock_bottom):
             vm.addAction(dock.toggleViewAction())
+        self.echo_toolbar.set_panel_actions([
+            dock.toggleViewAction() for dock in (self.dock_left, self.dock_right, self.dock_bottom)
+        ])
 
     def _set_focus_mode(self, enabled: bool) -> None:
         if enabled:
@@ -477,6 +467,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
     def _start_draw_active_line(self):
         if self._active_line_id == LineManager.ZERO_ID:
             return
+        self.echo_toolbar.mode_combo.setCurrentIndex(MouseMode.DRAW_LINE.value)
         self._current_mode = MouseMode.DRAW_LINE
         self.echogram.set_mouse_mode(MouseMode.DRAW_LINE.value)
         self.statusbar.set_status(f"绘制线段: {self.line_manager.get(self._active_line_id).name}")
@@ -565,6 +556,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
             self._mark_project_dirty()
         self.echogram.set_colormap(colormap, float(vmin), float(vmax))
         self.property_panel.display.set_values(colormap, vmin, vmax)
+        self.echo_toolbar.set_display_values(colormap, vmin, vmax)
 
     def _show_processing_dialog(self, kind: str):
         """ESP3：跳到右栏对应任务页，不再弹窗夺走参数控件。"""
@@ -581,10 +573,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
     # ═══════════════════════════════════════════════════════
 
     def _setup_ui(self):
-        # ── 工具栏（2 行紧凑）──
-        self.std_toolbar = StandardToolBar(self)
-        self.addToolBar(self.std_toolbar)
-        self.echo_toolbar = EchogramToolBar(self)
+        self.std_toolbar = self.echo_toolbar = MainToolBar(self)
         self.addToolBar(self.echo_toolbar)
 
         # ── 统计对话框 ──
@@ -605,13 +594,18 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         central_layout = QVBoxLayout(central_widget)
         central_layout.setContentsMargins(0, 0, 0, 0)
         central_layout.setSpacing(0)
-        canvas = QWidget()
-        canvas_layout = QGridLayout(canvas)
-        canvas_layout.setContentsMargins(0, 0, 0, 0)
-        canvas_layout.addWidget(self.echogram, 0, 0)
-        self._canvas_empty = self._make_canvas_empty_state()
-        canvas_layout.addWidget(self._canvas_empty, 0, 0, Qt.AlignCenter)
-        central_layout.addWidget(canvas, 1)
+        self.view_tabs.tabBar().hide()
+        self.pipeline_strip = PipelineStripWidget()
+        self.plot_card = EchogramPlotCard(self.echogram)
+        central_layout.addWidget(self.pipeline_strip)
+        central_layout.addWidget(self.plot_card, 1)
+        self._canvas_empty = EmptyStateWidget()
+        self._canvas_empty.import_clicked.connect(self._new_project)
+        self._canvas_empty.open_project_clicked.connect(self._open_project)
+        self._canvas_empty.recent_project_clicked.connect(self._open_recent)
+        self._update_recent_menu()
+        central_layout.addWidget(self._canvas_empty, 1, Qt.AlignCenter)
+        self._set_canvas_has_data(False)
         central_layout.addWidget(self.nav_bar)
         self.view_tabs.addTab(central_widget, T("view_tab", n=1))
         self.setCentralWidget(self.view_tabs)
@@ -631,15 +625,8 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
 
         # ── 右侧 Dock：属性面板 ──
         self.property_panel = PropertyPanel()
-        # PropertyPanel 在界面优化分支中改为折叠面板，不再是 QTabWidget。
-        # 保留内部 ProcessingTab 作为各参数弹窗的数据源，但不在 Dock 中展示
-        # 处理参数，避免绕过 Apply/确定的执行语义。
         self.property_panel.configure_summary_view()
-        self.property_panel.display.set_values(
-            self.display_settings["colormap"],
-            self.display_settings["vmin"],
-            self.display_settings["vmax"],
-        )
+        self._apply_display_settings(**self.display_settings)
         self.dock_right = QDockWidget(T("dock_properties"), self)
         self.dock_right.setObjectName("dockProperties")
         self.dock_right.setWidget(self.property_panel)
@@ -667,42 +654,57 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.addDockWidget(Qt.BottomDockWidgetArea, self.dock_bottom)
         self.region_browser.region_added.connect(self._show_bottom_on_first_region)
 
-        # 默认尺寸：左 260px，右 300px，底部 160px
+        # 默认尺寸：左 240px，右 360px，底部 160px
         self.resizeDocks([self.dock_left], [240], Qt.Horizontal)
         self.resizeDocks([self.dock_right], [360], Qt.Horizontal)
         self.resizeDocks([self.dock_bottom], [160], Qt.Vertical)
 
-    def _make_canvas_empty_state(self) -> QWidget:
-        card = QFrame()
-        card.setObjectName("canvasEmptyCard")
-        card.setMaximumWidth(420)
-        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(10)
-        title = QLabel(T("canvas_empty_title"))
-        title.setObjectName("canvasEmptyTitle")
-        title.setAlignment(Qt.AlignCenter)
-        layout.addWidget(title)
-        hint = QLabel(T("canvas_empty_hint"))
-        hint.setObjectName("canvasEmptyHint")
-        hint.setWordWrap(True)
-        hint.setAlignment(Qt.AlignCenter)
-        layout.addWidget(hint)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
-        import_button = QPushButton(T("toolbar_import"))
-        import_button.setProperty("cssClass", "primary")
-        import_button.clicked.connect(self._new_project)
-        open_button = QPushButton(T("toolbar_open_project"))
-        open_button.clicked.connect(self._open_project)
-        buttons.addWidget(import_button)
-        buttons.addWidget(open_button)
-        layout.addLayout(buttons)
-        return card
+    def _show_workspace_view(self):
+        self._set_canvas_has_data(True)
 
     def _set_canvas_has_data(self, has_data: bool) -> None:
         self._canvas_empty.setVisible(not has_data)
+        self.pipeline_strip.setVisible(has_data)
+        self.plot_card.setVisible(has_data)
+        self.nav_bar.setVisible(has_data)
+
+    def _on_pipeline_node_clicked(self, key):
+        self.dock_right.show()
+        self.dock_right.raise_()
+        self.property_panel.show_task(key.removeprefix("step_"))
+
+    def _refresh_pipeline(self, ds, worker):
+        from src.gui.workers import (
+            ComputeSvWorker, NoiseRemovalWorker, DetectSeafloorWorker,
+            DetectSchoolsWorker, IntegrationWorker,
+        )
+
+        busy = worker is not None and worker.isRunning()
+        self.echo_toolbar._run_act.setEnabled(not busy and ds is not None)
+        path = getattr(self, "_current_project_path", None)
+        self.echo_toolbar.set_project_name(Path(path).name if path else "")
+        if ds is None:
+            self.pipeline_strip.reset_steps()
+            return
+        n = ds.sizes.get("ping_time", 0)
+        steps = (
+            ("sv", ComputeSvWorker, True, f"{n:,} pings"),
+            ("noise", NoiseRemovalWorker, "Sv_corrected" in ds, ""),
+            ("bottom", DetectSeafloorWorker, self._bottom_line is not None, ""),
+            ("schools", DetectSchoolsWorker, self._schools_df is not None,
+             str(len(self._schools_df)) if self._schools_df is not None else ""),
+            ("integration", IntegrationWorker, self._integration_df is not None,
+             str(len(self._integration_df)) if self._integration_df is not None else ""),
+        )
+        for name, worker_type, done, detail in steps:
+            current = name not in self._stale_results and name not in self._incomplete_results
+            state = "done" if done and current else "idle"
+            if busy and isinstance(worker, worker_type):
+                state, detail = "active", ""
+            self.pipeline_strip.set_step(name, state, detail)
+        self.pipeline_strip.set_analysis_region(
+            self._surface_depth_m if self._analysis_region_enabled else None
+        )
 
     def _show_bottom_on_first_region(self) -> None:
         self._bottom_tabs.setCurrentIndex(0)
@@ -748,6 +750,13 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.std_toolbar.open_clicked.connect(self._new_project)
         self.std_toolbar.open_project_clicked.connect(self._open_project)
         self.std_toolbar.export_clicked.connect(self._export)
+        self.echo_toolbar.undo_clicked.connect(self._undo)
+        self.echo_toolbar.redo_clicked.connect(self._redo)
+        self.echo_toolbar.run_clicked.connect(self._run_all)
+        self.echo_toolbar.colormap_changed.connect(self._on_toolbar_colormap_changed)
+        self.pipeline_strip.step_clicked.connect(self._on_pipeline_node_clicked)
+        self.pipeline_strip.variable_switched.connect(self._on_pipeline_variable_switched)
+        self.echogram.data_changed.connect(self._on_canvas_data_changed)
 
         # Echogram 工具栏
         self.echo_toolbar.mode_changed.connect(self._on_mode_changed)
@@ -778,13 +787,14 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
 
         # Echogram 交互
         self.echogram.mouse_moved.connect(self.statusbar.set_coords)
-        self.echogram.mouse_moved.connect(self._update_depth_at_cursor)
+        self.echogram.mouse_moved.connect(self._on_probe_moved)
         self.echogram.region_selected.connect(self._on_region_selected)
         self.echogram.line_edited.connect(self._on_line_edited)
         self.echogram.line_undo_recorded.connect(self._on_line_undo_recorded)
         self.echogram.line_undone.connect(self._on_renderer_line_undone)
         self.echogram.line_redone.connect(self._on_renderer_line_redone)
         self.echogram.sv_at_cursor.connect(self.statusbar.set_sv)
+        self.echogram.sv_at_cursor.connect(lambda x, y, sv: self.plot_card.probe.set_sv(sv))
         self.echogram.zoom_changed.connect(self.statusbar.set_zoom_info)
         self.echogram.zoom_changed.connect(self._update_nav_bar)
 
@@ -894,6 +904,18 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         """切换语言（需要重启应用生效）"""
         set_language(lang)
         QMessageBox.information(self, T("dialog_info"), T("lang_switch_prompt"))
+
+    def _show_welcome(self):
+        """启动时由空状态页提供入口，帮助菜单仍可打开完整的最近项目列表。"""
+        from src.gui.handlers.file_handlers import _load_recent
+        from src.gui.welcome_dialog import WelcomeDialog
+
+        dialog = WelcomeDialog(_load_recent(), self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.new_project_requested.connect(self._new_project)
+        dialog.open_project_requested.connect(self._open_project)
+        dialog.recent_project_requested.connect(self._open_recent)
+        dialog.show()
 
     def _show_about(self):
         QMessageBox.about(self, T("about_title"), T("about_html"))
@@ -1016,6 +1038,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
             return
         ds = self._ds_Sv
         worker = self._current_worker
+        self._refresh_pipeline(ds, worker)
         labels = {"noise": "去噪", "bottom": "底线", "schools": "鱼群", "integration": "积分", "real_sed": "SED"}
         cfg = (self._config or {}).get("integration", {})
         details = ""

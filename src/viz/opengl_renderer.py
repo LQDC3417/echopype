@@ -69,7 +69,7 @@ from OpenGL.GL import (
     glViewport,
 )
 
-from PySide6.QtCore import QRect, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QMenu, QToolTip
@@ -102,6 +102,7 @@ class EchogramRenderer(QOpenGLWidget):
     integration_requested = Signal()
     real_sed_requested = Signal()
     file_page_requested = Signal(int)  # delta: -1=上一页, +1=下一页
+    data_changed = Signal()
     zoom_changed = Signal(float, float)  # 相对于全图的 X/Y 倍率
 
     MAX_TEX_SIZE_FALLBACK = 16384  # GPU 查询失败时的保底值
@@ -169,7 +170,7 @@ class EchogramRenderer(QOpenGLWidget):
 
 
         # 颜色映射
-        self._cmap_name = "jet"
+        self._cmap_name = "viridis"
         self._vmin = -70.0
         self._vmax = -20.0
 
@@ -204,6 +205,7 @@ class EchogramRenderer(QOpenGLWidget):
         self._channel_text = ""
         self._analysis_region_enabled = False
         self._file_seams = []
+        self._show_overlay_text = True
         self.legend = ColorLegend(self)
         self._layout_legend()
 
@@ -227,6 +229,7 @@ class EchogramRenderer(QOpenGLWidget):
         self._n_pings = sv_data.shape[0]
         self._n_samples = sv_data.shape[1]
         self._texture_dirty = True
+        self.data_changed.emit()
         self._fit_to_view()
         self.legend.update()
         self.update()
@@ -549,7 +552,7 @@ class EchogramRenderer(QOpenGLWidget):
         self._single_targets = None
         self.update()
 
-    def set_colormap(self, name: str = "jet", vmin: float = -70.0, vmax: float = -20.0) -> None:
+    def set_colormap(self, name: str = "viridis", vmin: float = -70.0, vmax: float = -20.0) -> None:
         self._cmap_name = "gray" if name == "grayscale" else name
         self._vmin = vmin
         self._vmax = vmax
@@ -591,16 +594,9 @@ class EchogramRenderer(QOpenGLWidget):
 
     def initializeGL(self) -> None:
         glClearColor(1.0, 1.0, 1.0, 1.0)
-        glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
-
-        # ???????
-        glEnable(GL_LINE_SMOOTH)
         glHint(GL_LINE_SMOOTH_HINT, GL_NICEST)
 
         self._texture_id = int(glGenTextures(1))
-        # ?? GPU ???????????
         max_size = glGetIntegerv(GL_MAX_TEXTURE_SIZE)
         self._max_tex_size = int(max_size) if max_size else self.MAX_TEX_SIZE_FALLBACK
 
@@ -612,7 +608,7 @@ class EchogramRenderer(QOpenGLWidget):
         return QRect(0, 0, max(1, self.width() - self.legend.width()), max(1, self.height()))
 
     def _layout_legend(self):
-        width = self.legend.preferred_width()
+        width = self.legend.preferred_width(self.height())
         self.legend.setGeometry(max(1, self.width() - width), 0, width, self.height())
 
     def resizeEvent(self, event):
@@ -636,11 +632,44 @@ class EchogramRenderer(QOpenGLWidget):
             self._view_size = (rect.width(), rect.height())
             self._emit_zoom()
 
-    def paintGL(self) -> None:
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
-        if self._sv_data is None:
-            return
+    def set_show_overlay_text(self, enabled: bool) -> None:
+        self._show_overlay_text = bool(enabled)
+        self.update()
 
+    def paintGL(self) -> None:
+        painter = QPainter(self)
+        try:
+            painter.beginNativePainting()
+            try:
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+                if self._sv_data is None:
+                    return
+                labels = self._draw_native_scene()
+            finally:
+                # Qt 字形纹理与声图共用上下文，退出原生绘制前必须恢复上传和裁剪状态。
+                glDisable(GL_BLEND)
+                glDisable(GL_SCISSOR_TEST)
+                glDisable(GL_TEXTURE_2D)
+                glDisable(GL_LINE_STIPPLE)
+                glDisable(GL_LINE_SMOOTH)
+                glBindTexture(GL_TEXTURE_2D, 0)
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
+                painter.endNativePainting()
+
+            painter.setClipRect(self._plot_rect())
+            painter.setRenderHint(QPainter.TextAntialiasing)
+            if labels:
+                self._draw_grid_labels(painter, labels)
+            if self._show_overlay_text:
+                self._draw_overlay_text(painter)
+        finally:
+            painter.end()
+
+    def _draw_native_scene(self):
+        labels = []
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glEnable(GL_LINE_SMOOTH)
         glMatrixMode(GL_PROJECTION)
         glLoadIdentity()
         glOrtho(0, self.width(), self.height(), 0, -1, 1)
@@ -655,7 +684,7 @@ class EchogramRenderer(QOpenGLWidget):
 
         # 网格叠加在 echogram 之上、底线/鱼群之下
         if self._grid_cells is not None and self._overlay_visibility.get("grid", True):
-            self._draw_grid_overlay()
+            labels = self._draw_grid_overlay()
         if self._noise_mask is not None and self._overlay_visibility["noise"]:
             self._draw_noise_overlay()
         if self._named_lines:
@@ -672,11 +701,8 @@ class EchogramRenderer(QOpenGLWidget):
             self._draw_bottom_preview()
 
         self._draw_file_seams()
-        # 叠加信息文字
-        if self._channel_text or self._cmap_name:
-            self._draw_overlay_text()
+        return labels
 
-        glDisable(GL_SCISSOR_TEST)
     def _sv_to_rgba(self, ping_start: int = 0, ping_end: int = -1,
                     sample_start: int = 0, sample_end: int = -1) -> np.ndarray:
         """Sv 数据 → RGBA 纹理数组。
@@ -741,8 +767,12 @@ class EchogramRenderer(QOpenGLWidget):
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex_w, tex_h, 0,
-                     GL_RGBA, GL_UNSIGNED_BYTE, rgba)
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
+        try:
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex_w, tex_h, 0,
+                         GL_RGBA, GL_UNSIGNED_BYTE, rgba)
+        finally:
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
         self._tex_w = tex_w
         self._tex_h = tex_h
         self._texture_dirty = False
@@ -960,7 +990,7 @@ class EchogramRenderer(QOpenGLWidget):
             out.append(i)
         return out
 
-    def _draw_grid_overlay(self) -> None:
+    def _draw_grid_overlay(self):
         """绘制 ESU 网格：半透明填充 + 适配浅色底的描边 + 标签（视口裁剪）。"""
         if not self._grid_cells or self._grid_values is None:
             return
@@ -1017,7 +1047,7 @@ class EchogramRenderer(QOpenGLWidget):
             glVertex2f(x1, y1)
         glEnd()
 
-        self._draw_grid_labels(indices)
+        return self._collect_grid_labels(indices)
 
     def _build_grid_colors_cache(self) -> None:
         """构建网格颜色缓存数组"""
@@ -1043,12 +1073,10 @@ class EchogramRenderer(QOpenGLWidget):
         self._grid_colors_cache = colors
         self._grid_colors_dirty = False
 
-    def _draw_grid_labels(self, indices=None) -> None:
+    def _collect_grid_labels(self, indices):
         """在足够大的网格单元内绘制指标数值标签（默认只画视口内单元）。"""
         min_cell_width = 48
         min_cell_height = 16
-        if indices is None:
-            indices = range(len(self._grid_cells))
 
         labels_to_draw = []
         for i in indices:
@@ -1066,37 +1094,25 @@ class EchogramRenderer(QOpenGLWidget):
                 cx = (x0 + x1) / 2
                 cy = (y0 + y1) / 2
                 val = self._grid_values[i]
-                labels_to_draw.append((cx, cy, val, cell_w))
+                labels_to_draw.append((cx, cy, val, cell_w, cell_h))
 
-        if not labels_to_draw:
-            return
+        return labels_to_draw
 
-        # 使用 QPainter 绘制文字（在 OpenGL 上下文之上）
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setClipRect(self._plot_rect())
-
-        for cx, cy, val, cell_w in labels_to_draw:
-            # 根据单元格大小调整字体
-            font_size = max(8, min(12, int(cell_w / 8)))
-            font = QFont("Consolas", font_size)
+    @staticmethod
+    def _draw_grid_labels(painter, labels):
+        for cx, cy, val, cell_w, cell_h in labels:
+            font = QFont("Consolas")
+            font.setPixelSize(max(10, min(14, int(cell_h) - 5)))
             painter.setFont(font)
-
-            # 文字颜色：深色背景用白色，浅色背景用黑色
-            # 这里简化为使用黑色带白色描边效果
             text = f"{val:.1f}"
+            bounds = painter.fontMetrics().boundingRect(text)
+            if bounds.width() + 4 > cell_w or bounds.height() + 2 > cell_h:
+                continue
+            bounds.moveCenter(QPoint(round(cx), round(cy)))
+            painter.fillRect(bounds.adjusted(-2, -1, 2, 1), QColor("#F6F8FA"))
+            painter.setPen(QColor("#0F172A"))
+            painter.drawText(bounds, Qt.AlignCenter | Qt.TextDontClip, text)
 
-            # 绘制文字阴影（提高可读性）
-            painter.setPen(QColor(255, 255, 255, 200))
-            painter.drawText(int(cx - 20), int(cy - 8), 40, 16,
-                           Qt.AlignCenter | Qt.AlignVCenter, text)
-
-            # 绘制主文字
-            painter.setPen(QColor(0, 0, 0, 220))
-            painter.drawText(int(cx - 21), int(cy - 9), 40, 16,
-                           Qt.AlignCenter | Qt.AlignVCenter, text)
-
-        painter.end()
     def _draw_bottom_preview(self) -> None:
         """???????? ? ??????????"""
         if not self._bottom_draw_points:
@@ -1672,16 +1688,12 @@ class EchogramRenderer(QOpenGLWidget):
         self._pending_stroke_undo = False
         self.update()
 
-    def _draw_overlay_text(self):
-        """在左上角渲染叠加文字"""
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setClipRect(self._plot_rect())
+    def _draw_overlay_text(self, painter):
         font = QFont(self.font())
         font.setPointSize(10)
         font.setBold(True)
         painter.setFont(font)
-        painter.setPen(QColor(255, 255, 255, 200))
+        painter.setPen(QColor("#0F172A"))
 
         y = 22
         if self._channel_text:
@@ -1689,7 +1701,6 @@ class EchogramRenderer(QOpenGLWidget):
             y += 20
         if self._cmap_name:
             painter.drawText(10, y, f"Colormap: {self._cmap_name}  [{self._vmin:.0f}, {self._vmax:.0f}] dB")
-        painter.end()
 
     def _fit_to_view_and_update(self):
         self._fit_to_view()

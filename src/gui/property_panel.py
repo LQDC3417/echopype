@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.gui.icons import icon
+from src.gui.collapsible_section import CollapsibleSection
 from src.gui.i18n import T
 
 # 预设配置文件路径
@@ -1186,6 +1187,7 @@ class PropertyPanel(QWidget):
             if btn is not None:
                 btn.setProperty("cssClass", None)
 
+        self._sections = {}
         self._tabs = QTabWidget()
         self._tabs.setObjectName("propertyTaskTabs")
         self._tabs.setDocumentMode(True)
@@ -1310,13 +1312,17 @@ class PropertyPanel(QWidget):
         scroll.setWidget(widget)
         return scroll
 
-    @staticmethod
-    def _take_processing_widget(widget: QWidget) -> QWidget:
-        parent = widget.parentWidget()
-        if parent is not None and parent.layout() is not None:
-            parent.layout().removeWidget(widget)
-        widget.setParent(None)
-        return widget
+    def _take_processing_widget(self, widget: QGroupBox) -> CollapsibleSection:
+        # 保留五个任务页及其控件实例，只替换参数组的外层标题。
+        section = CollapsibleSection(widget.title(), expanded=widget not in (
+            self.processing.preset_group, self.processing.school_group, self.processing.real_sed_group,
+        ))
+        self._sections[widget] = section
+        widget.setTitle("")
+        widget.setProperty("collapsible", True)
+        widget.layout().setContentsMargins(0, 0, 0, 0)
+        section.body_layout.addWidget(widget)
+        return section
 
     def _make_export_panel(self) -> QWidget:
         panel = QWidget()
@@ -1401,6 +1407,12 @@ class PropertyPanel(QWidget):
             "stats": 4,
         }.get(kind, 0)
         self._tabs.setCurrentIndex(tab_index)
+        group = {"noise": "noise", "schools": "school", "integration": "integration",
+                 "sed": "real_sed", "bottom": "bottom", "sv": "channel"}.get(kind)
+        if group:
+            section = self._sections[getattr(self.processing, f"{group}_group")]
+            section.set_expanded(True)
+            self._tabs.currentWidget().ensureWidgetVisible(section.header)
 
     def save_settings(self):
         self.processing.save_settings()

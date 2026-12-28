@@ -7,8 +7,7 @@
 import math
 from datetime import datetime
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QLabel, QProgressBar, QStatusBar
+from PySide6.QtWidgets import QFrame, QLabel, QProgressBar, QSizePolicy, QStatusBar
 
 from src.gui.i18n import T
 
@@ -68,11 +67,13 @@ class MainStatusBar(QStatusBar):
 
         # ─── 流水线步骤 ───
         self.lbl_step = QLabel("")
-        self.lbl_step.setStyleSheet("color: #B42318; font-weight: bold; padding: 0 8px;")
+        self.lbl_step.setObjectName("statusStep")
         self.addWidget(self.lbl_step)
+        self.lbl_step.hide()
 
         # ─── 状态信息 ───
         self.lbl_status = QLabel(T("status_ready"))
+        self.lbl_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.addWidget(self.lbl_status, 1)
 
         # ─── 分隔符 ───
@@ -80,14 +81,12 @@ class MainStatusBar(QStatusBar):
 
         # ─── 深度信息 ───
         self.lbl_depth = QLabel(T("status_depth"))
-        self.lbl_depth.setMinimumWidth(100)
-        self.lbl_depth.setStyleSheet("padding: 0 8px;")
+        self.lbl_depth.setProperty("mono", "true")
         self.addPermanentWidget(self.lbl_depth)
 
         # ─── Sv 值 ───
         self.lbl_sv = QLabel(T("status_sv"))
-        self.lbl_sv.setMinimumWidth(110)
-        self.lbl_sv.setStyleSheet("padding: 0 8px;")
+        self.lbl_sv.setProperty("mono", "true")
         self.addPermanentWidget(self.lbl_sv)
 
         # ─── 分隔符 ───
@@ -95,34 +94,38 @@ class MainStatusBar(QStatusBar):
 
         # ─── 缩放比例 ───
         self.lbl_zoom = QLabel(T("status_zoom"))
-        self.lbl_zoom.setMinimumWidth(100)
-        self.lbl_zoom.setStyleSheet("padding: 0 8px;")
+        self.lbl_zoom.setProperty("mono", "true")
         self.addPermanentWidget(self.lbl_zoom)
 
         # ─── 分隔符 ───
-        self.addPermanentWidget(self._separator())
+        self._sep_coords = self._separator()
+        self.addPermanentWidget(self._sep_coords)
+        self._sep_coords.hide()
 
         # ─── 坐标信息 ───
         self.lbl_coords = QLabel(T("status_coords"))
-        self.lbl_coords.setStyleSheet("padding: 0 8px;")
+        self.lbl_coords.setProperty("mono", "true")
         self.addPermanentWidget(self.lbl_coords)
+        self.lbl_coords.hide()
 
         # ─── 分隔符 ───
-        self.addPermanentWidget(self._separator())
+        self._sep_file = self._separator()
+        self.addPermanentWidget(self._sep_file)
+        self._sep_file.hide()
 
         # ─── 当前文件 ───
         self.lbl_file = QLabel("")
-        self.lbl_file.setStyleSheet("color: #5C6773; padding: 0 8px;")
+        self.lbl_file.setProperty("mono", "true")
         self.lbl_file.setMaximumWidth(200)
         self.addPermanentWidget(self.lbl_file)
+        self.lbl_file.hide()
 
         # ─── 分隔符 ───
         self.addPermanentWidget(self._separator())
 
         # ─── GPS 坐标 ───
         self.lbl_gps = QLabel(T("status_gps"))
-        self.lbl_gps.setMinimumWidth(180)
-        self.lbl_gps.setStyleSheet("padding: 0 8px;")
+        self.lbl_gps.setProperty("mono", "true")
         self.addPermanentWidget(self.lbl_gps)
 
         # ─── 分隔符 ───
@@ -130,7 +133,7 @@ class MainStatusBar(QStatusBar):
 
         # ─── 时间戳 ───
         self.lbl_time = QLabel(T("status_time"))
-        self.lbl_time.setStyleSheet("padding: 0 8px;")
+        self.lbl_time.setProperty("mono", "true")
         self.addPermanentWidget(self.lbl_time)
 
         # ─── 进度条 ───
@@ -139,25 +142,18 @@ class MainStatusBar(QStatusBar):
         self.progress.setVisible(False)
         self.addPermanentWidget(self.progress)
 
-        # ─── 更新时间 ───
-        self._timer = QTimer()
-        self._timer.timeout.connect(self._update_time)
-        self._timer.start(1000)
-
     def _separator(self):
         """创建分隔符"""
-        sep = QLabel("|")
-        sep.setStyleSheet("color: #9AA3AD; padding: 0 4px;")
+        sep = QFrame()
+        sep.setObjectName("statusRule")
+        sep.setFrameShape(QFrame.VLine)
+        sep.setFixedWidth(1)
         return sep
-
-    def _update_time(self):
-        """更新时间戳"""
-        # 注意：这里不再自动更新时间，时间由 set_ping_time 方法设置
-        pass
 
     def set_step(self, text: str):
         """设置流水线步骤"""
         self.lbl_step.setText(text)
+        self.lbl_step.setVisible(bool(text))
 
     def set_status(self, text: str):
         """设置状态信息"""
@@ -166,6 +162,8 @@ class MainStatusBar(QStatusBar):
     def set_coords(self, ping: float, depth: float):
         """设置坐标信息"""
         self.lbl_coords.setText(T("status_coords_fmt", ping=ping, sample=depth))
+        self.lbl_coords.show()
+        self._sep_coords.show()
 
     def set_depth_info(self, depth_m: float):
         """显示实际深度（米）"""
@@ -184,6 +182,8 @@ class MainStatusBar(QStatusBar):
     def set_file_info(self, text: str):
         """显示当前文件名和索引"""
         self.lbl_file.setText(text)
+        self.lbl_file.setVisible(bool(text))
+        self._sep_file.setVisible(bool(text))
 
     def set_zoom_info(self, zoom_x: float, zoom_y: float):
         """显示缩放比例"""
