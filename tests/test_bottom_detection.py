@@ -202,3 +202,87 @@ class TestDetectBottom:
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])
+
+
+class TestBottomDetectionFixes:
+    """R02 / A01 / R08 regression tests."""
+
+    def test_offset_m_subtracts_consistently_across_all_methods(self):
+        from src.core.bottom_detection import detect_bottom_basic
+
+        sv = np.full((1, 3, 100), -80.0)
+        sv[0, :, 50:60] = -30.0
+        er = np.broadcast_to(np.arange(100, dtype=float), (1, 3, 100)).copy()
+        ds = xr.Dataset(
+            {
+                "Sv": (("channel", "ping_time", "range_sample"), sv),
+                "echo_range": (("channel", "ping_time", "range_sample"), er),
+                "depth": (("channel", "ping_time", "range_sample"), er),
+            },
+            coords={
+                "channel": ["A"],
+                "ping_time": np.datetime64("2026-01-01") + np.arange(3).astype("timedelta64[s]"),
+                "range_sample": np.arange(100),
+            },
+        )
+        for name, fn, kwargs in (
+            ("basic", detect_bottom_basic, {"threshold": -35.0, "bin_skip_from_surface": 5}),
+            ("enhanced", detect_bottom_enhanced, {"smoothing_window": 1}),
+            ("afsc", detect_bottom_afsc, {"search_min": 5.0, "window_len": 1}),
+        ):
+            b0 = fn(ds, offset_m=0.0, **kwargs)
+            b2 = fn(ds, offset_m=2.0, **kwargs)
+            assert np.all(np.isfinite(b0)) and np.all(np.isfinite(b2)), name
+            np.testing.assert_allclose(b0 - b2, 2.0, err_msg=f"{name} offset_m sign")
+            assert np.all(b2 < 50.0), f"{name} should lift bottom above 50m echo"
+
+    def test_enhanced_masks_rejected_outlier_as_nan(self):
+        sv = np.full((1, 4, 110), -80.0)
+        sv[0, 0:3, 10:15] = -20.0
+        sv[0, 3, 90:95] = -20.0
+        er = np.broadcast_to(np.arange(110, dtype=float), (1, 4, 110)).copy()
+        ds = xr.Dataset(
+            {
+                "Sv": (("channel", "ping_time", "range_sample"), sv),
+                "echo_range": (("channel", "ping_time", "range_sample"), er),
+                "depth": (("channel", "ping_time", "range_sample"), er),
+            },
+            coords={"channel": ["A"], "ping_time": np.arange(4), "range_sample": np.arange(110)},
+        )
+        bottom = detect_bottom_enhanced(ds, smoothing_window=1, offset_m=0.0, validation_threshold=3.0)
+        np.testing.assert_allclose(bottom, [9.0, 9.0, 9.0, np.nan], equal_nan=True)
+
+    def test_all_methods_use_per_ping_2d_depth_and_ignore_short_ping0(self):
+        from src.core.bottom_detection import detect_bottom_basic
+
+        sv = np.full((1, 2, 20), -80.0)
+        sv[0, 0, 10:14] = -20.0
+        sv[0, 1, 10:14] = -20.0
+        depth = np.array(
+            [
+                np.concatenate([np.arange(12, dtype=float), np.full(8, np.nan)]),
+                np.arange(20, dtype=float) * 2.0,
+            ]
+        )[None]
+        ds = xr.Dataset(
+            {
+                "Sv": (("channel", "ping_time", "range_sample"), sv),
+                "echo_range": (("channel", "ping_time", "range_sample"), depth),
+                "depth": (("channel", "ping_time", "range_sample"), depth),
+            },
+            coords={"channel": ["A"], "ping_time": np.arange(2), "range_sample": np.arange(20)},
+        )
+        # basic: scalar threshold -25 means (-25, -15) dB; first hit at sample 10 -> ping0=10m, ping1=20m
+        np.testing.assert_allclose(
+            detect_bottom_basic(ds, threshold=-25.0, offset_m=0.0, bin_skip_from_surface=2),
+            [10.0, 20.0],
+        )
+        # enhanced: sample 9 -> ping0=9m, ping1=18m
+        np.testing.assert_allclose(
+            detect_bottom_enhanced(ds, smoothing_window=1, offset_m=0.0),
+            [9.0, 18.0],
+        )
+        # afsc: near edge at sample 10 -> ping1 depth is 20m (not ping0's 10m)
+        afsc_b = detect_bottom_afsc(ds, search_min=5.0, window_len=1, offset_m=0.0)
+        assert afsc_b[0] < 12.0
+        assert afsc_b[1] > 18.0

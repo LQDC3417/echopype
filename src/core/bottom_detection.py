@@ -18,7 +18,7 @@ import numpy as np
 import xarray as xr
 from scipy.signal import windows
 
-from src.core.utils import get_sv_array, get_vertical_coords
+from src.core.utils import get_sv_array, get_vertical_coords_2d
 
 logger = logging.getLogger("fish_acoustics")
 
@@ -164,26 +164,32 @@ def detect_bottom_basic(
     np.ndarray
         底部深度数组 (米)，shape=(n_pings,)
     """
-    from echopype.mask import detect_seafloor
+    Sv = get_sv_array(ds_Sv)
+    n_pings, n_samples = Sv.shape
+    depth_2d = get_vertical_coords_2d(ds_Sv, n_pings=n_pings)
 
-    var_name = "Sv_corrected" if "Sv_corrected" in ds_Sv else "Sv"
-    channel = str(ds_Sv["channel"].values[0])
+    if isinstance(threshold, (tuple, list)):
+        if len(threshold) != 2:
+            raise ValueError("threshold tuple must contain (tmin, tmax)")
+        tmin, tmax = float(threshold[0]), float(threshold[1])
+    else:
+        tmin = float(threshold)
+        tmax = tmin + 10.0
 
-    bottom_params = {
-        "var_name": var_name,
-        "channel": channel,
-        "threshold": threshold,
-        "offset_m": offset_m,
-        "bin_skip_from_surface": bin_skip_from_surface,
-    }
+    skip = max(0, int(bin_skip_from_surface))
+    bottom_depth = np.full(n_pings, np.nan, dtype=np.float64)
+    if skip >= n_samples:
+        return bottom_depth
 
-    bottom_depth = detect_seafloor(
-        ds_Sv,
-        method="basic",
-        params=bottom_params,
-    )
+    offset = float(offset_m)
+    for ping_idx in range(n_pings):
+        sv_slice = Sv[ping_idx, skip:]
+        depth_slice = depth_2d[ping_idx, skip:]
+        hits = np.flatnonzero((sv_slice > tmin) & (sv_slice < tmax) & np.isfinite(depth_slice))
+        if hits.size > 0:
+            bottom_depth[ping_idx] = float(depth_slice[hits[0]]) - offset
 
-    return bottom_depth.values
+    return bottom_depth
 
 
 def detect_bottom_enhanced(
@@ -233,12 +239,14 @@ def detect_bottom_enhanced(
         底部深度数组 (米)，shape=(n_pings,)
     """
     Sv = get_sv_array(ds_Sv)  # (n_pings, n_samples)
-    depth = get_vertical_coords(ds_Sv)  # (n_samples,)
     n_pings, _n_samples = Sv.shape
+    depth_2d = get_vertical_coords_2d(ds_Sv, n_pings=n_pings)  # (n_pings, n_samples)
 
-    # 计算深度分辨率
-    if len(depth) > 1:
-        depth_res = float(np.median(np.abs(np.diff(depth))))
+    # 计算深度分辨率（取逐 ping 正有限差值中位数）
+    if depth_2d.shape[1] > 1:
+        diffs = np.abs(np.diff(depth_2d, axis=1))
+        pos = diffs[np.isfinite(diffs) & (diffs > 0)]
+        depth_res = float(np.median(pos)) if pos.size else 0.1
     else:
         depth_res = 0.1
 
@@ -295,8 +303,11 @@ def detect_bottom_enhanced(
             # 没找到判别阈值，使用峰值位置
             bottom_idx = peak_idx
 
-        # 记录底部深度
-        bottom_depth[ping_idx] = depth[bottom_idx] + offset_m
+        # 记录底部深度（逐 ping 坐标，减去 offset_m 以抬离海底盲区）
+        depth_ping = depth_2d[ping_idx]
+        if not np.isfinite(depth_ping[bottom_idx]):
+            continue
+        bottom_depth[ping_idx] = float(depth_ping[bottom_idx]) - float(offset_m)
 
         # 5. 相关性验证（std15）
         if ping_idx > 0:
@@ -310,19 +321,15 @@ def detect_bottom_enhanced(
                 # 确保标准差不小于 2 倍深度分辨率
                 std_prev = max(std_prev, 2 * depth_res)
 
-                # 验证当前底部与前一个的差异
-                prev_bottom = bottom_depth[ping_idx - 1]
-                if np.isfinite(prev_bottom):
-                    diff = abs(bottom_depth[ping_idx] - prev_bottom)
-                    if diff <= validation_threshold * std_prev:
-                        relevance[ping_idx] = 1  # 有效
-                    else:
-                        # 差异过大，标记为无效
-                        relevance[ping_idx] = 0
-                        # 可选：使用前一个有效值
-                        # bottom_depth[ping_idx] = prev_bottom
+                # 与前一个有效底深比较，避免连续异常点漏过
+                prev_bottom = valid_prev[-1]
+                diff = abs(bottom_depth[ping_idx] - prev_bottom)
+                if diff <= validation_threshold * std_prev:
+                    relevance[ping_idx] = 1  # 有效
                 else:
-                    relevance[ping_idx] = 1  # 前一个无效，保留当前
+                    # 差异过大，标记无效并置为 NaN，防止异常点污染下游和后续验证窗口
+                    relevance[ping_idx] = 0
+                    bottom_depth[ping_idx] = np.nan
             else:
                 relevance[ping_idx] = 1  # 数据不足，保留
         else:
@@ -334,7 +341,8 @@ def detect_bottom_enhanced(
     # 统计
     n_valid = int(np.sum(relevance))
     n_total = n_pings
-    logger.info(f"增强底部检测完成: {n_valid}/{n_total} 个 ping 有效 ({100*n_valid/n_total:.1f}%)")
+    pct = 100.0 * n_valid / n_total if n_total > 0 else 0.0
+    logger.info(f"增强底部检测完成: {n_valid}/{n_total} 个 ping 有效 ({pct:.1f}%)")
     logger.info(f"  参数: peak={peak_threshold}dB, disc={discrimination_threshold}dB, "
                 f"sat={saturation_threshold}dB, window={validation_window}")
 
@@ -378,25 +386,25 @@ def detect_bottom_afsc(
         底部深度数组 (米)，shape=(n_pings,)
     """
     Sv = get_sv_array(ds_Sv)  # (n_pings, n_samples)
-    depth = get_vertical_coords(ds_Sv)  # (n_samples,)
     n_pings, n_samples = Sv.shape
+    depth_2d = get_vertical_coords_2d(ds_Sv, n_pings=n_pings)  # (n_pings, n_samples)
 
     # 初始化底部深度数组
     bottom_depth = np.full(n_pings, np.nan)
 
-    # 找到最小检测深度对应的索引
-    search_min_idx = np.searchsorted(depth, search_min)
-
     for ping_idx in range(n_pings):
         sv_ping = Sv[ping_idx, :]
+        depth_ping = depth_2d[ping_idx]
 
         # 跳过全 NaN 的 ping
         if np.all(np.isnan(sv_ping)):
             continue
 
-        # 检查是否有数据超过最小深度
-        if search_min_idx >= n_samples:
+        # 逐 ping 找到最小检测深度对应的索引
+        candidates = np.flatnonzero(np.isfinite(depth_ping) & (depth_ping >= search_min))
+        if candidates.size == 0:
             continue
+        search_min_idx = int(candidates[0])
 
         # 1. 平滑处理
         sv_smoothed = _smooth_ping(sv_ping, window_len=window_len)
@@ -425,17 +433,19 @@ def detect_bottom_afsc(
         )
 
         if bottom_idx is not None:
-            # 插值获取精确深度
-            idx_floor = int(np.floor(bottom_idx))
-            idx_ceil = int(np.ceil(bottom_idx))
+            # 插值获取精确深度（逐 ping 坐标，减去 offset_m 以抬离海底盲区）
+            idx_floor = min(int(np.floor(bottom_idx)), n_samples - 1)
+            idx_ceil = min(int(np.ceil(bottom_idx)), n_samples - 1)
             if idx_floor == idx_ceil:
-                bottom_depth[ping_idx] = depth[idx_floor] + offset_m
+                d_val = float(depth_ping[idx_floor])
+                if np.isfinite(d_val):
+                    bottom_depth[ping_idx] = d_val - float(offset_m)
             else:
-                # 线性插值
                 frac = bottom_idx - idx_floor
-                d_floor = depth[idx_floor] if idx_floor < n_samples else depth[-1]
-                d_ceil = depth[idx_ceil] if idx_ceil < n_samples else depth[-1]
-                bottom_depth[ping_idx] = d_floor + frac * (d_ceil - d_floor) + offset_m
+                d_floor = float(depth_ping[idx_floor])
+                d_ceil = float(depth_ping[idx_ceil])
+                if np.isfinite(d_floor) and np.isfinite(d_ceil):
+                    bottom_depth[ping_idx] = d_floor + frac * (d_ceil - d_floor) - float(offset_m)
 
         if progress_callback:
             progress_callback(ping_idx + 1, n_pings)

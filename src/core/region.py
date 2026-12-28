@@ -68,22 +68,16 @@ def build_line_region_mask(
     return mask, int((~valid).sum())
 
 
+def _vertical_coords_2d(ds_Sv: xr.Dataset, n_pings: int) -> np.ndarray:
+    """提取以米为单位的 ``ping × sample`` 垂直坐标（depth 优先，回退 echo_range）。"""
+    from src.core.utils import get_vertical_coords_2d
+
+    return get_vertical_coords_2d(ds_Sv, n_pings=n_pings, require_physical=True)
+
+
 def _echo_range_2d(ds_Sv: xr.Dataset, n_pings: int) -> np.ndarray:
-    """提取以米为单位的 ``ping × sample`` 深度坐标。"""
-    if "echo_range" not in ds_Sv:
-        raise ValueError("Dataset has no echo_range in metres")
-    echo_range = ds_Sv["echo_range"]
-    if "channel" in echo_range.dims:
-        echo_range = echo_range.isel(channel=0)
-    if "ping_time" in echo_range.dims:
-        echo_range = echo_range.transpose("ping_time", "range_sample")
-    values = np.asarray(echo_range.values, dtype=np.float64)
-    values = np.squeeze(values)
-    if values.ndim == 1:
-        return np.broadcast_to(values, (n_pings, values.size))
-    if values.ndim != 2 or values.shape[0] != n_pings:
-        raise ValueError("echo_range ping count does not match Sv")
-    return values
+    """兼容旧调用名；统一委托 ``_vertical_coords_2d``（depth 优先，回退 echo_range）。"""
+    return _vertical_coords_2d(ds_Sv, n_pings)
 
 
 def depths_to_sample_indices(echo_range_m: np.ndarray, depths_m: np.ndarray) -> np.ndarray:
@@ -189,30 +183,60 @@ def bottom_depth_to_sample_indices(
     bottom_depth_m: np.ndarray,
     echo_range: np.ndarray,
 ) -> np.ndarray:
-    """将底部深度数组(米)转换为 sample index 数组（向量化实现）。
+    """将底部深度数组(米)转换为 sample index 数组（支持 1D 或逐 ping 2D 坐标）。
 
     Parameters
     ----------
     bottom_depth_m : np.ndarray
         底部深度（米），shape=(n_pings,)
     echo_range : np.ndarray
-        1D 深度数组（米），shape=(n_samples,)
+        1D 深度数组（米），shape=(n_samples,)，或 2D 深度数组，shape=(n_pings, n_samples)
 
     Returns
     -------
     np.ndarray
         sample index 数组，shape=(n_pings,), dtype=float32, NaN 表示无效
     """
-    n_pings = len(bottom_depth_m)
+    depths = np.asarray(bottom_depth_m, dtype=np.float64).reshape(-1)
+    n_pings = len(depths)
     bottom_indices = np.full(n_pings, np.nan, dtype=np.float32)
+    valid_mask = np.isfinite(depths) & (depths > 0)
+    if not np.any(valid_mask):
+        return bottom_indices
 
-    # 向量化：只对有效深度执行 searchsorted
-    valid_mask = (~np.isnan(bottom_depth_m)) & (bottom_depth_m > 0)
-    if np.any(valid_mask):
-        valid_depths = bottom_depth_m[valid_mask]
-        indices = np.searchsorted(echo_range, valid_depths)
-        indices = np.clip(indices, 0, len(echo_range) - 1).astype(np.float32)
-        bottom_indices[valid_mask] = indices
+    ranges = np.asarray(echo_range, dtype=np.float64)
+    if ranges.ndim == 1:
+        finite = np.isfinite(ranges)
+        if not finite.any():
+            return bottom_indices
+        valid_er = ranges[finite]
+        finite_indices = np.flatnonzero(finite)
+        valid_depths = depths[valid_mask]
+        if valid_er[0] <= valid_er[-1]:
+            pos = np.searchsorted(valid_er, valid_depths)
+        else:
+            pos = np.searchsorted(-valid_er, -valid_depths)
+        pos = np.clip(pos, 0, len(valid_er) - 1)
+        bottom_indices[valid_mask] = finite_indices[pos].astype(np.float32)
+        return bottom_indices
+
+    if ranges.ndim != 2 or ranges.shape[0] != n_pings:
+        raise ValueError("echo_range ping count does not match depth ping count")
+
+    for ping in np.flatnonzero(valid_mask):
+        row = ranges[ping]
+        finite = np.isfinite(row)
+        if not finite.any():
+            continue
+        valid_row = row[finite]
+        finite_indices = np.flatnonzero(finite)
+        depth = depths[ping]
+        if valid_row[0] <= valid_row[-1]:
+            pos = int(np.searchsorted(valid_row, depth))
+        else:
+            pos = int(np.searchsorted(-valid_row, -depth))
+        pos = min(pos, len(valid_row) - 1)
+        bottom_indices[ping] = float(finite_indices[pos])
 
     return bottom_indices
 
@@ -220,7 +244,7 @@ def bottom_depth_to_sample_indices(
 # ── 取回坐标 ──────────────────────────────────────────────
 
 def get_echo_range_1d(ds_Sv: xr.Dataset) -> np.ndarray | None:
-    """从 ds_Sv 提取 1D echo_range 数组（第一个 channel）。
+    """从 ds_Sv 提取 1D echo_range 数组（第一个 channel，最长有效 ping 并跨 ping 补齐）。
 
     Returns
     -------
@@ -229,18 +253,23 @@ def get_echo_range_1d(ds_Sv: xr.Dataset) -> np.ndarray | None:
     """
     if "echo_range" not in ds_Sv:
         return None
+    from src.core.utils import _extract_best_1d_profile
+
     er = ds_Sv["echo_range"]
     if "channel" in er.dims:
         er = er.isel(channel=0)
-    er_vals = er.values
-    if er.ndim == 2:
-        # 取第一个 ping 的深度剖面 (n_samples,)
-        er_vals = er_vals[0]
-    return er_vals.astype(np.float64)
+    if "ping_time" in er.dims and "range_sample" in er.dims:
+        er = er.transpose("ping_time", "range_sample")
+    elif "range_sample" in er.dims:
+        er = er.transpose("range_sample")
+    for dim in list(er.dims):
+        if dim not in ("ping_time", "range_sample") and er.sizes[dim] == 1:
+            er = er.isel({dim: 0})
+    return _extract_best_1d_profile(er.values)
 
 
 def get_surface_sample(ds_Sv: xr.Dataset, surface_depth_m: float) -> float | None:
-    """将表线深度(米)转为 sample index。
+    """将表线深度(米)转为 sample index（优先使用真实 depth）。
 
     Parameters
     ----------
@@ -253,14 +282,24 @@ def get_surface_sample(ds_Sv: xr.Dataset, surface_depth_m: float) -> float | Non
     float or None
         sample index；无法转换时返回 None
     """
-    er = get_echo_range_1d(ds_Sv)
-    if er is None:
+    if "depth" in ds_Sv:
+        from src.core.utils import get_vertical_coords
+
+        coords = get_vertical_coords(ds_Sv)
+    else:
+        coords = get_echo_range_1d(ds_Sv)
+        if coords is None:
+            return None
+    finite = np.isfinite(coords)
+    if not finite.any():
         return None
-    return float(depth_to_sample_index(surface_depth_m, er))
+    finite_indices = np.flatnonzero(finite)
+    pos = depth_to_sample_index(surface_depth_m, coords[finite])
+    return float(finite_indices[pos])
 
 
 def get_bottom_samples(ds_Sv: xr.Dataset, bottom_depth_m: np.ndarray) -> np.ndarray | None:
-    """将底部深度数组(米)转为 sample index 数组。
+    """将底部深度数组(米)转为 sample index 数组（逐 ping 2D，优先 depth）。
 
     Parameters
     ----------
@@ -273,10 +312,14 @@ def get_bottom_samples(ds_Sv: xr.Dataset, bottom_depth_m: np.ndarray) -> np.ndar
     np.ndarray or None
         sample index 数组；无法转换时返回 None
     """
-    er = get_echo_range_1d(ds_Sv)
-    if er is None:
+    if "depth" not in ds_Sv and "echo_range" not in ds_Sv:
         return None
-    return bottom_depth_to_sample_indices(bottom_depth_m, er)
+    from src.core.utils import get_vertical_coords_2d
+
+    coords = get_vertical_coords_2d(
+        ds_Sv, n_pings=len(np.asarray(bottom_depth_m).reshape(-1)), require_physical=True
+    )
+    return bottom_depth_to_sample_indices(bottom_depth_m, coords)
 
 
 # ── mask 构建 ──────────────────────────────────────────────

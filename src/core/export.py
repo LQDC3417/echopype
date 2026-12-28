@@ -1,7 +1,11 @@
 """数据导出模块：将处理结果保存为 netCDF / CSV / Excel"""
 
 import logging
+import os
+import shutil
+import tempfile
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
@@ -10,6 +14,25 @@ import xarray as xr
 logger = logging.getLogger("fish_acoustics")
 
 _SV_CSV_SIZE_WARN_MB = 100  # 超过此大小发出警告
+
+
+@contextmanager
+def _atomic_file_target(output_path: Path):
+    """在目标同目录创建临时文件；写入成功后再原子替换，失败保留原文件。"""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{output_path.name}.",
+        suffix=f".tmp{output_path.suffix}",
+        dir=output_path.parent,
+    )
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        yield tmp_path
+        os.replace(tmp_path, output_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def export_to_netcdf(ds_Sv: xr.Dataset, output_path: str | Path) -> Path:
@@ -41,7 +64,8 @@ def export_to_netcdf(ds_Sv: xr.Dataset, output_path: str | Path) -> Path:
     ds_export.attrs = {k: v for k, v in ds_export.attrs.items() if v is not None}
     for name in ds_export.variables:
         ds_export[name].attrs = {k: v for k, v in ds_export[name].attrs.items() if v is not None}
-    ds_export.to_netcdf(output_path, engine="h5netcdf")
+    with _atomic_file_target(output_path) as tmp_path:
+        ds_export.to_netcdf(tmp_path, engine="h5netcdf")
     logger.info(f"已导出 netCDF: {output_path} ({output_path.stat().st_size / 1024:.0f} KB)")
     return output_path
 
@@ -66,13 +90,51 @@ def export_to_zarr(
     Path
     """
     output_path = Path(output_path)
-    if output_path.exists():
-        if not overwrite:
-            raise FileExistsError(f"输出路径已存在：{output_path}")
-        import shutil
-        shutil.rmtree(output_path)
+    if output_path.exists() and not overwrite:
+        raise FileExistsError(f"输出路径已存在：{output_path}")
 
-    ds_Sv.to_zarr(output_path, consolidated=False)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(
+        tempfile.mkdtemp(
+            prefix=f".{output_path.name}.",
+            suffix=".tmp",
+            dir=output_path.parent,
+        )
+    )
+    tmp_dir.rmdir()
+    try:
+        ds_Sv.to_zarr(tmp_dir, consolidated=False)
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+    if output_path.exists():
+        backup_dir = Path(
+            tempfile.mkdtemp(
+                prefix=f".{output_path.name}.",
+                suffix=".bak",
+                dir=output_path.parent,
+            )
+        )
+        backup_dir.rmdir()
+        try:
+            output_path.rename(backup_dir)
+            try:
+                tmp_dir.rename(output_path)
+            except Exception:
+                backup_dir.rename(output_path)
+                raise
+        except Exception:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+        shutil.rmtree(backup_dir, ignore_errors=True)
+    else:
+        try:
+            tmp_dir.rename(output_path)
+        except Exception:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+
     logger.info(f"已导出 Zarr: {output_path}")
     return output_path
 
@@ -90,8 +152,8 @@ def export_schools_to_csv(schools_df: pd.DataFrame, output_path: str | Path) -> 
     Path
     """
     output_path = Path(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    schools_df.to_csv(output_path, index=False, encoding="utf-8-sig")
+    with _atomic_file_target(output_path) as tmp_path:
+        schools_df.to_csv(tmp_path, index=False, encoding="utf-8-sig")
     logger.info(f"已导出鱼群清单: {output_path}")
     return output_path
 
@@ -109,8 +171,8 @@ def export_density_to_csv(density_df: pd.DataFrame, output_path: str | Path) -> 
     Path
     """
     output_path = Path(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    density_df.to_csv(output_path, index=False, encoding="utf-8-sig")
+    with _atomic_file_target(output_path) as tmp_path:
+        density_df.to_csv(tmp_path, index=False, encoding="utf-8-sig")
     logger.info(f"已导出密度结果: {output_path}")
     return output_path
 
@@ -163,7 +225,8 @@ def export_sv_to_csv(ds_Sv: xr.Dataset, output_path: str | Path) -> Path:
             raise ValueError(f"变量 {name} 广播后形状与 Sv 不一致")
         df[name] = broadcast.values.reshape(-1)
     df["sv_variable"] = var
-    df.to_csv(output_path, index=False, encoding="utf-8-sig")
+    with _atomic_file_target(output_path) as tmp_path:
+        df.to_csv(tmp_path, index=False, encoding="utf-8-sig")
     logger.info(f"已导出 Sv CSV: {output_path} ({output_path.stat().st_size / 1024 / 1024:.1f} MB)")
     return output_path
 
@@ -186,9 +249,7 @@ def export_to_excel(
     Path
     """
     output_path = Path(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
+    with _atomic_file_target(output_path) as tmp_path, pd.ExcelWriter(tmp_path, engine="openpyxl") as writer:
         has_results = False
         if schools_df is not None and not schools_df.empty:
             schools_df.to_excel(writer, sheet_name="鱼群", index=False)

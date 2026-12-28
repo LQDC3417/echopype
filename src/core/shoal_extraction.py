@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from src.core.utils import depth_resolution, get_sv_array, get_vertical_coords, ping_resolution
+from src.core.utils import depth_resolution, get_sv_array, get_vertical_coords, get_vertical_coords_2d, ping_resolution
 
 logger = logging.getLogger("fish_acoustics")
 
@@ -247,9 +247,8 @@ def extract_shoals_advanced(
 
     # 获取数据
     Sv = get_sv_array(ds_Sv)  # (n_pings, n_samples)
-    depth = get_vertical_coords(ds_Sv)  # (n_samples,)
     n_pings, n_samples = Sv.shape
-
+    depth_2d = get_vertical_coords_2d(ds_Sv, n_pings=n_pings)  # (n_pings, n_samples)
 
     # Step 1: 逐 ping 提取 segment
     all_segments: list[list[Segment]] = []
@@ -258,7 +257,7 @@ def extract_shoals_advanced(
     for ping_idx in range(n_pings):
         bot = bottom_depth_m[ping_idx] if bottom_depth_m is not None else None
         segments = _extract_segments_for_ping(
-            Sv[ping_idx, :], depth, ping_idx,
+            Sv[ping_idx, :], depth_2d[ping_idx], ping_idx,
             min_threshold, max_depth_dist, bot, label_counter,
         )
         all_segments.append(segments)
@@ -322,7 +321,8 @@ def extract_shoals_advanced(
     for shoal in shoals:
         for seg in shoal.segments:
             ping_idx = seg.ping_idx
-            depth_mask = (depth >= seg.depth_min) & (depth <= seg.depth_max)
+            depth_ping = depth_2d[ping_idx]
+            depth_mask = np.isfinite(depth_ping) & (depth_ping >= seg.depth_min) & (depth_ping <= seg.depth_max)
             mask[ping_idx, depth_mask] = True
             labeled[ping_idx, depth_mask] = shoal.id + 1
 
@@ -352,6 +352,7 @@ def shoals_to_dataframe(result: ShoalExtractionResult, ds_Sv: xr.Dataset) -> pd.
     """
     Sv = get_sv_array(ds_Sv)
     depth = get_vertical_coords(ds_Sv)
+    depth_2d = get_vertical_coords_2d(ds_Sv, n_pings=Sv.shape[0])
     ping_time = ds_Sv["ping_time"].values
 
     # 计算深度和时间分辨率（公共函数，含零差值过滤）
@@ -360,22 +361,19 @@ def shoals_to_dataframe(result: ShoalExtractionResult, ds_Sv: xr.Dataset) -> pd.
 
     records = []
     for shoal in result.shoals:
-        # 计算鱼群内的 Sv 统计
+        # 计算鱼群内的 Sv 统计与像素数（逐 ping 垂直坐标）
         sv_values = []
+        n_pixels = 0
         for seg in shoal.segments:
             ping_idx = seg.ping_idx
-            depth_mask = (depth >= seg.depth_min) & (depth <= seg.depth_max)
+            depth_ping = depth_2d[ping_idx]
+            depth_mask = np.isfinite(depth_ping) & (depth_ping >= seg.depth_min) & (depth_ping <= seg.depth_max)
             sv_ping = Sv[ping_idx, depth_mask]
             sv_values.extend(sv_ping[np.isfinite(sv_ping)])
+            n_pixels += int(np.sum(depth_mask))
 
         mean_sv = float(np.mean(sv_values)) if sv_values else np.nan
         max_sv = float(np.max(sv_values)) if sv_values else np.nan
-
-        # 计算面积
-        n_pixels = sum(
-            int(np.sum((depth >= s.depth_min) & (depth <= s.depth_max)))
-            for s in shoal.segments
-        )
         area = n_pixels * abs(ping_res_s) * depth_res
 
         records.append({

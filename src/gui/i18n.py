@@ -57,8 +57,8 @@ _TEXTS = {
         "en": "Echogram — Fish Acoustic Resource Assessment System",
     },
     "app_version": {
-        "zh": "2.0.0",
-        "en": "2.0.0",
+        "zh": "2.0.1",
+        "en": "2.0.1",
     },
     "about_title": {
         "zh": "关于 Echogram",
@@ -67,7 +67,7 @@ _TEXTS = {
     "about_html": {
         "zh": (
             "<h3>Echogram</h3>"
-            "<p>鱼类声学资源评估系统 v2.0.0</p>"
+            "<p>鱼类声学资源评估系统 v2.0.1</p>"
             "<p>基于 echopype + PySide6 + OpenGL</p>"
             "<p>参照 Echoview 界面设计</p>"
             "<hr>"
@@ -82,7 +82,7 @@ _TEXTS = {
         ),
         "en": (
             "<h3>Echogram</h3>"
-            "<p>Fish Acoustic Resource Assessment System v2.0.0</p>"
+            "<p>Fish Acoustic Resource Assessment System v2.0.1</p>"
             "<p>Built on echopype + PySide6 + OpenGL</p>"
             "<p>UI inspired by Echoview</p>"
             "<hr>"
@@ -521,6 +521,11 @@ _TEXTS = {
     "msg_bottom_detected": {"zh": "底部检测完成 — 分析区域已启用，已进入绘制底线模式", "en": "Bottom detected — analysis region enabled, entered draw-bottom mode"},
     "msg_schools_detected": {"zh": "鱼群检测完成: {n} 个鱼群像素", "en": "School detection done: {n} pixels"},
     "msg_export_done": {"zh": "导出完成: {n} 个文件 → {dir}", "en": "Export done: {n} files → {dir}"},
+    "msg_export_failed": {"zh": "导出失败：\n{errors}", "en": "Export failed:\n{errors}"},
+    "msg_export_partial": {
+        "zh": "部分文件导出失败（成功 {ok} 个，失败 {fail} 个）：\n{errors}",
+        "en": "Export completed with errors ({ok} succeeded, {fail} failed):\n{errors}",
+    },
     "msg_config_loaded": {"zh": "配置已加载: {path}", "en": "Config loaded: {path}"},
     "msg_config_saved": {"zh": "配置已保存: {path}", "en": "Config saved: {path}"},
     "msg_no_config": {"zh": "无配置可保存", "en": "No config to save"},

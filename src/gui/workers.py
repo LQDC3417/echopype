@@ -296,13 +296,24 @@ class DetectSeafloorWorker(QThread):
                 backstep=bottom_cfg.get("backstep", 35.0),
             )
 
-            # 转换：深度(m) → sample index
-            er = get_echo_range_1d(self.ds_Sv)
-            if er is None:
-                er = np.arange(self.ds_Sv.sizes["range_sample"], dtype=float)
+            # 转换：深度(m) → sample index（优先逐 ping 2D depth/echo_range）
+            if hasattr(self.ds_Sv, "__contains__") and (
+                "depth" in self.ds_Sv or "echo_range" in self.ds_Sv
+            ):
+                from src.core.utils import get_vertical_coords_2d
+
+                coords = get_vertical_coords_2d(
+                    self.ds_Sv,
+                    n_pings=len(np.asarray(bottom_depth_m).reshape(-1)),
+                    require_physical=True,
+                )
+            else:
+                coords = get_echo_range_1d(self.ds_Sv)
+                if coords is None:
+                    coords = np.arange(self.ds_Sv.sizes["range_sample"], dtype=float)
 
             bottom_indices = np.asarray(
-                bottom_depth_to_sample_indices(bottom_depth_m, er),
+                bottom_depth_to_sample_indices(bottom_depth_m, coords),
                 dtype=np.float32,
             )
             self.finished.emit(
