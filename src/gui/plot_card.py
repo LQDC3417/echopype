@@ -409,6 +409,12 @@ class SedEchogramPlotCard(BasePlotCard):
         row = QHBoxLayout(controls)
         row.setContentsMargins(2, 1, 2, 1)
         row.setSpacing(1)
+        self.box_button = QToolButton()
+        self.box_button.setText(T("sed_box"))
+        self.box_button.setToolTip(T("sed_box_hint"))
+        self.box_button.setCheckable(True)
+        self.box_button.toggled.connect(echogram.set_box_mode)
+        row.addWidget(self.box_button)
         self.scale_button = QToolButton()
         self.scale_button.setText(T("sed_legend_title"))
         self.scale_button.clicked.connect(self._show_scale)
@@ -424,6 +430,15 @@ class SedEchogramPlotCard(BasePlotCard):
         self._add_canvas(outer)
         echogram.display_settings_requested.connect(self._show_scale)
         echogram.count_changed.connect(self._set_count)
+        echogram.targets_selected.connect(self._show_box_stats)
+
+    def _show_box_stats(self, targets, summary):
+        from src.gui.sed_stats_dialog import SedStatsDialog
+
+        dialog = SedStatsDialog(targets, summary, self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        self._echogram.count_changed.connect(dialog.reject)
+        dialog.open()
 
     def _set_count(self, count):
         self.count_badge.setText(T("sed_count", n=count))

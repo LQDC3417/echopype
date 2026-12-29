@@ -243,7 +243,17 @@ def merge_aligned(ds_list: list[xr.Dataset], dedup: bool = True) -> xr.Dataset:
     # 逐文件重采样 + 收集 ping_time
     all_sv = []
     all_times = []
+    sample_steps = []
     for ds in ds_list:
+        # SED 的脉宽以源文件采样点计。保留 EK80 每个 ping 的原始距离步长供显示换算。
+        er = ds["echo_range"]
+        if "channel" in er.dims:
+            er = er.isel(channel=0)
+        if er.sizes["range_sample"] >= 2:
+            step = er.isel(range_sample=slice(0, 2)).diff("range_sample")
+            sample_steps.append(np.broadcast_to(step.values.reshape(-1), ds.sizes["ping_time"]))
+        else:
+            sample_steps.append(np.full(ds.sizes["ping_time"], np.nan))
         sv_resampled = _resample_sv(ds, common_grid)
         if sv_resampled.ndim == 2:
             sv_resampled = sv_resampled[np.newaxis, ...]
@@ -291,6 +301,9 @@ def merge_aligned(ds_list: list[xr.Dataset], dedup: bool = True) -> xr.Dataset:
                 },
             ),
         }
+    )
+    merged.coords["source_sample_spacing_m"] = (
+        "ping_time", np.concatenate(sample_steps)[sort_idx][keep]
     )
     merged.attrs.update(first.attrs)
     merged.attrs["merge_duplicate_count"] = int(len(times_all) - len(np.unique(times_all)))

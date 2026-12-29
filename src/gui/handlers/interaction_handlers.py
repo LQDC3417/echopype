@@ -9,9 +9,10 @@ from src.gui.i18n import T
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from src.core.utils import squeeze_sv
+from src.core.utils import squeeze_sv, vertical_profile
 from src.gui.export_dialog import ExportDialog
 from src.gui.toolbars import MouseMode
+from src.viz.cursor_coordinates import CursorCoordinates, TargetGrid, depth_at
 
 logger = logging.getLogger(__name__)
 
@@ -91,9 +92,12 @@ class InteractionMixin:
         self.nav_bar.set_thumbnail(self.echogram.get_data())
         self.sed_echogram.set_data_shape(*self.echogram.get_data().shape)
         ds = self._ds_Sv
-        coord = ds.get("depth", ds.get("echo_range")) if ds is not None else None
+        self.echogram.target_grid = self.sed_echogram.target_grid = TargetGrid(ds)
+        self._cursor_coords = CursorCoordinates(ds)
+        coord = self._cursor_coords.depth
         if coord is not None:
-            self.plot_card.set_depth_coordinates(ds)
+            profile = vertical_profile(coord, np.arange(coord.shape[-1]))
+            self.plot_card.depth_ruler.set_profile(profile)
         self.sed_echogram.set_depth_coordinates(coord)
         self.sed_plot_card.depth_ruler.set_profile(self.plot_card.depth_ruler._profile)
         if ds is None:
@@ -107,35 +111,25 @@ class InteractionMixin:
             self.variable_list.setCurrentRow(1 if key == "Sv_corrected" else 0)
 
     def _update_depth_at_cursor(self, ping: float, sample: float):
-        """按当前 ping 读取物理坐标，避免在每次移动时加载整个二维剖面。"""
-        ds = self._ds_Sv
-        pidx, idx = round(ping), round(sample)
-        depth, timestamp = float("nan"), None
-        if ds is not None and 0 <= pidx < ds.sizes["ping_time"]:
-            timestamp = ds["ping_time"].values[pidx]
-            coord = ds.get("depth", ds.get("echo_range"))
-            if coord is not None:
-                if "channel" in coord.dims:
-                    coord = coord.isel(channel=0)
-                if "ping_time" in coord.dims:
-                    coord = coord.isel(ping_time=pidx)
-                if 0 <= idx < coord.size:
-                    depth = float(coord.values[idx])
+        cache = getattr(self, "_cursor_coords", None)
+        if cache is None or cache.dataset is not self._ds_Sv:
+            cache = self._cursor_coords = CursorCoordinates(self._ds_Sv)
+        pidx = round(ping)
+        depth, timestamp = np.nan, None
+        if 0 <= pidx < cache.size:
+            depth = depth_at(cache.depth, pidx, round(sample))
+            if cache.times is not None:
+                timestamp = cache.times[pidx]
+                if isinstance(timestamp, np.datetime64) and np.isnat(timestamp):
+                    timestamp = None
         self.statusbar.set_ping_time(timestamp)
         self.statusbar.set_depth_info(depth)
         return depth
 
     def _on_probe_moved(self, ping, sample):
         depth = self._update_depth_at_cursor(ping, sample)
-        ds = self._ds_Sv
         pidx = round(ping)
-        lat = lon = None
-        if ds is not None and "latitude" in ds and "longitude" in ds:
-            coords = [ds[key] for key in ("latitude", "longitude")]
-            if all(c.dims == ("ping_time",) and 0 <= pidx < c.size for c in coords):
-                values = [float(c.values[pidx]) for c in coords]
-                if np.isfinite(values).all():
-                    lat, lon = values
+        lat, lon = self._cursor_coords.gps(pidx)
         self.statusbar.set_gps_info(lat, lon)
         gps = self.statusbar.lbl_gps.text() if lat is not None else "--"
         self.plot_card.probe.update_probe(pidx, depth, gps_text=gps)

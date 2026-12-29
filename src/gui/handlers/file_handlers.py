@@ -339,6 +339,8 @@ class FileMixin:
         self._channel_states = {}
         self._channel_corrected = {}
         self._ds_Sv_all = None
+        self._cursor_coords = None
+        self._ds_Sv = None
         self._current_channel = ""
         self._noise_enabled = False
         self._continue_integration_after_noise = False
@@ -382,6 +384,7 @@ class FileMixin:
                 self.echogram.clear_single_targets()
         if hasattr(self, "sed_echogram"):
             self._act_sed.setChecked(False)
+            self.echogram.target_grid = self.sed_echogram.target_grid = None
             self.sed_echogram.set_data_shape(0, 0)
             self.sed_plot_card.depth_ruler.set_profile([])
         if hasattr(self, "_set_overlay_actions_enabled"):

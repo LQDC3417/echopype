@@ -330,6 +330,8 @@ def detect_single_targets_real(
             records.append({
                 "ping_idx": ping,
                 "sample_idx": peak_idx,
+                "sample_start": cand["left"],
+                "sample_end": cand["right"],
                 "range_m": range_m,
                 "depth_m": depth_m,
                 "ts_db": ts_compensated,
@@ -350,7 +352,8 @@ def detect_single_targets_real(
         logger.info(f"真实 SED 检测到 {len(df)} 个单体目标")
         return df
     return pd.DataFrame(columns=[
-        "target_id", "channel", "ping_idx", "sample_idx", "range_m", "depth_m", "ts_db",
+        "target_id", "channel", "ping_idx", "sample_idx", "sample_start", "sample_end",
+        "range_m", "depth_m", "ts_db",
         "ts_uncompensated_db", "alongship_deg", "athwartship_deg",
         "pulse_len", "norm_pulse", "beam_comp_db", "angle_std_deg",
     ])

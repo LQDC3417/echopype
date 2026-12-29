@@ -205,7 +205,12 @@ def get_vertical_coords(ds_Sv: xr.Dataset) -> np.ndarray:
         if dim not in ("ping_time", "range_sample") and data.sizes[dim] == 1:
             data = data.isel({dim: 0})
 
-    coords = _extract_best_1d_profile(data.values)
+    return vertical_profile(data.values, range_sample)
+
+
+def vertical_profile(values, range_sample):
+    """由已缓存的垂直坐标生成标尺剖面，避免重复读取惰性数据。"""
+    coords = _extract_best_1d_profile(values)
     return _fill_1d_nans_monotonic(coords, range_sample)
 
 

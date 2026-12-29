@@ -80,6 +80,13 @@ def test_real_sed_preserves_nonzero_echo_range_origin(monkeypatch):
 
     assert result.loc[0, "range_m"] == pytest.approx(11.0)
 
+    assert result.loc[0, ["sample_start", "sample_idx", "sample_end"]].tolist() == [0, 1, 2]
+    assert (result.pulse_len == result.sample_end - result.sample_start + 1).all()
+    empty = sed.detect_single_targets_real(
+        echodata, ds_ts, {"single_target_real": {"min_depth_m": 30}}
+    )
+    assert empty.empty and {"sample_start", "sample_end"} <= set(empty.columns)
+
     ds_ts["depth"] = ds_ts.echo_range + 5
     result = sed.detect_single_targets_real(
         echodata, ds_ts, {"single_target_real": {"min_depth_m": 15}}
