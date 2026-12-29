@@ -246,3 +246,51 @@ def test_vertical_scrollbar_tracks_view_without_changing_zoom(renderer):
     finally:
         card.close()
         renderer.setParent(None)
+
+
+def test_downsample_before_lut_and_mask_cache(renderer, monkeypatch):
+    from matplotlib import colormaps
+
+    calls = Mock()
+    for name in vars(gl):
+        if name.startswith("gl") and callable(getattr(gl, name)):
+            monkeypatch.setattr(gl, name, getattr(calls, name))
+    calls.glGenTextures.side_effect = [41, 42]
+    factory = Mock(return_value=calls.painter)
+    monkeypatch.setattr(gl, "QPainter", factory)
+    indexer = Mock(wraps=gl.color_indices)
+    monkeypatch.setattr(gl, "color_indices", indexer)
+    data = np.linspace(-100, 0, 120, dtype=np.float32).reshape(10, 12)
+    data[0, ::3] = [np.nan, np.inf, -np.inf, -45]
+    renderer.set_data(data)
+    renderer.set_colormap("viridis", -70, -20)
+    renderer._max_tex_size = 4
+    mask = np.ones_like(data, dtype=bool)
+    mask[0, 0] = False
+    renderer.set_noise_mask(mask)
+    renderer.set_school_mask(mask)
+    renderer.paintGL()
+    sampled = data[::3, ::3]
+    np.testing.assert_equal(indexer.call_args.args[0], sampled)
+    rgba, noise, school = [c.args[-1] for c in calls.glTexImage2D.call_args_list]
+    expected = colormaps["viridis"](np.clip((sampled.T + 70) / 50, 0, 1), bytes=True)
+    expected[~np.isfinite(sampled.T)] = (112, 119, 128, 255)
+    np.testing.assert_equal(rgba, expected)
+    assert rgba.dtype == np.uint8 and rgba.flags.c_contiguous
+    assert school.shape == noise.shape == rgba.shape
+    assert noise[0, 0, 3] == school[0, 0, 3] == 0
+    assert school[1, 1, 3] < school[0, 1, 3]
+    assert calls.glPixelStorei.call_args_list == [
+        call(gl.GL_UNPACK_ALIGNMENT, 1), call(gl.GL_UNPACK_ALIGNMENT, 4)
+    ] * 3 + [call(gl.GL_UNPACK_ALIGNMENT, 4)]
+    renderer.paintGL()
+    assert calls.glTexImage2D.call_count == 3
+    assert calls.glBegin.call_args_list.count(call(gl.GL_QUADS)) == 6
+    renderer.set_school_mask(~mask)
+    renderer.paintGL()
+    assert calls.glGenTextures.call_count == 2 and calls.glTexImage2D.call_count == 4
+    renderer.set_noise_mask(None)
+    renderer.set_school_mask(None)
+    renderer.paintGL()
+    assert calls.glDeleteTextures.call_args_list == [call([41]), call([42])]
+    assert not renderer._noise_tex and not renderer._school_tex

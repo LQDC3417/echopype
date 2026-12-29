@@ -13,6 +13,7 @@ class EchogramViewport:
     _SCROLL_UNITS = 1_000_000
 
     def _init_viewport(self, unit_label="Sv (dB)"):
+        self.target_grid = None
         self._linked_crosshair = None
         self._n_pings = self._n_samples = 0
         self._zoom_x = self._zoom_y = 1.
@@ -45,7 +46,7 @@ class EchogramViewport:
                zip(self.get_view_state(), (start, end, top, bottom))):
             return
         # 先留出滚动条，再从归一化范围计算绝对倍率，避免反复联动积累偏移。
-        self.vertical_scrollbar.setHidden(top == 0 and bottom == 1)
+        self.vertical_scrollbar.setHidden(bool(top == 0 and bottom == 1))
         rect = self._plot_rect()
         width = rect.width() / (end - start)
         height = rect.height() / (bottom - top)

@@ -14,12 +14,13 @@ import logging
 from pathlib import Path
 
 import numpy as np
-from matplotlib import cm
 from OpenGL.GL import (
     GL_BLEND,
     GL_CLAMP_TO_EDGE,
+    GL_CLIENT_VERTEX_ARRAY_BIT,
     GL_COLOR_BUFFER_BIT,
     GL_DEPTH_BUFFER_BIT,
+    GL_FLOAT,
     GL_LINE_SMOOTH,
     GL_LINE_SMOOTH_HINT,
     GL_LINE_STIPPLE,
@@ -43,14 +44,18 @@ from OpenGL.GL import (
     GL_TEXTURE_WRAP_T,
     GL_UNPACK_ALIGNMENT,
     GL_UNSIGNED_BYTE,
+    GL_VERTEX_ARRAY,
     glBegin,
     glBindTexture,
     glBlendFunc,
     glClear,
     glClearColor,
     glColor4f,
+    glDeleteTextures,
     glDisable,
+    glDrawArrays,
     glEnable,
+    glEnableClientState,
     glEnd,
     glGenTextures,
     glGetIntegerv,
@@ -61,11 +66,18 @@ from OpenGL.GL import (
     glMatrixMode,
     glOrtho,
     glPixelStorei,
+    glPopClientAttrib,
+    glPopMatrix,
+    glPushClientAttrib,
+    glPushMatrix,
+    glScalef,
     glScissor,
     glTexCoord2f,
     glTexImage2D,
     glTexParameteri,
+    glTranslatef,
     glVertex2f,
+    glVertexPointer,
     glViewport,
 )
 
@@ -75,6 +87,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QMenu, QToolTip
 
 from src.gui.toolbars import MouseMode
+from src.viz.color_lut import color_indices, color_lut
 from src.viz.echogram_viewport import EchogramViewport
 
 logger = logging.getLogger(__name__)
@@ -125,6 +138,7 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         self._named_line_colors: dict[str, str] = {}
         self._active_line_id = "bottom"
         self._school_mask = None
+        self._target_vertices = None
         self._single_targets = None  # np.ndarray (N, 2) — ping_idx, sample_idx
         self._overlay_visibility = {
             "noise": True,
@@ -181,6 +195,8 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
 
         # 纹理
         self._texture_id = 0
+        self._noise_tex = self._school_tex = 0
+        self._noise_tex_dirty = self._school_tex_dirty = True
         self._texture_dirty = True
         self._tex_w = 0
         self._tex_h = 0
@@ -241,6 +257,7 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
             self._noise_mask = None
         else:
             self._noise_mask = mask.astype(bool)
+        self._noise_tex_dirty = True
         self.update()
 
     def set_bottom_line(self, bottom: np.ndarray | None) -> None:
@@ -374,6 +391,7 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
             self._school_mask = None
         else:
             self._school_mask = mask.astype(bool)
+        self._school_tex_dirty = True
         self.update()
 
     def set_grid_data(self, grid_df, ds_Sv=None, color_by: str = "mean_Sv") -> None:
@@ -513,6 +531,7 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         targets_df : pd.DataFrame or None
             单体目标检测结果，需含 ping_idx_center / depth_idx_center 列
         """
+        self._target_vertices = None
         if targets_df is None or targets_df.empty:
             self._single_targets = None
         else:
@@ -523,15 +542,19 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
             else:
                 pings = np.asarray(targets_df["ping_idx"].values, dtype=np.float32)
                 samples = np.asarray(targets_df["sample_idx"].values, dtype=np.float32)
+                if self.target_grid is not None:
+                    samples, _ = self.target_grid.map_samples(targets_df, pings, samples)
             self._single_targets = np.column_stack([pings, samples])
+            # 以数据坐标一次构建全部十字，平移和缩放交给 GL 矩阵。
+            offsets = np.array([[-.35, 0], [.35, 0], [0, -.35], [0, .35]], np.float32)
+            valid = self._single_targets[np.isfinite(self._single_targets).all(axis=1)]
+            self._target_vertices = (valid[:, None, :] + offsets).reshape(-1, 2)
         self.targets_changed.emit(targets_df)
         self.update()
 
     def clear_single_targets(self) -> None:
         """清除单体目标标记"""
-        self._single_targets = None
-        self.targets_changed.emit(None)
-        self.update()
+        self.set_single_targets(None)
 
     def set_colormap(self, name: str = "viridis", vmin: float = -70.0, vmax: float = -20.0) -> None:
         self._cmap_name = "gray" if name == "grayscale" else name
@@ -580,8 +603,18 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         glHint(GL_LINE_SMOOTH_HINT, GL_NICEST)
 
         self._texture_id = int(glGenTextures(1))
+        self._texture_dirty = self._noise_tex_dirty = self._school_tex_dirty = True
+        self.context().aboutToBeDestroyed.connect(self._release_textures)
         max_size = glGetIntegerv(GL_MAX_TEXTURE_SIZE)
         self._max_tex_size = int(max_size) if max_size else self.MAX_TEX_SIZE_FALLBACK
+
+    def _release_textures(self):
+        self.makeCurrent()
+        try:
+            glDeleteTextures([self._texture_id, self._noise_tex, self._school_tex])
+            self._texture_id = self._noise_tex = self._school_tex = 0
+        finally:
+            self.doneCurrent()
 
     def resizeGL(self, w: int, h: int) -> None:
         ratio = self.devicePixelRatioF()
@@ -597,6 +630,13 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
             painter.beginNativePainting()
             try:
                 glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+                # 掩膜可在没有当前 GL 上下文时清空，延迟到原生绘制阶段释放。
+                if self._noise_tex and self._noise_mask is None:
+                    glDeleteTextures([self._noise_tex])
+                    self._noise_tex = 0
+                if self._school_tex and self._school_mask is None:
+                    glDeleteTextures([self._school_tex])
+                    self._school_tex = 0
                 if self._sv_data is None:
                     return
                 labels = self._draw_native_scene()
@@ -660,7 +700,8 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         return labels
 
     def _sv_to_rgba(self, ping_start: int = 0, ping_end: int = -1,
-                    sample_start: int = 0, sample_end: int = -1) -> np.ndarray:
+                    sample_start: int = 0, sample_end: int = -1, *,
+                    step_x: int = 1, step_y: int = 1) -> np.ndarray:
         """Sv 数据 → RGBA 纹理数组。
 
         (n_pings, n_samples) → 转置 → (n_samples, n_pings, 4)
@@ -686,39 +727,31 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         sample_start = max(0, min(sample_start, self._n_samples))
         sample_end = max(sample_start, min(sample_end, self._n_samples))
 
-        # 裁剪数据
-        data_slice = self._sv_data[ping_start:ping_end, sample_start:sample_end]
-
-        # matplotlib ≥3.7 推荐 colormaps[name]，回退兼容旧版
-        try:
-            from matplotlib import colormaps
-            cmap = colormaps[self._cmap_name]
-        except (ImportError, AttributeError):
-            cmap = cm.get_cmap(self._cmap_name)
-        data_T = data_slice.T
-        span = self._vmax - self._vmin
-        if span == 0:
-            span = 1.0
-        norm = np.clip((data_T - self._vmin) / span, 0, 1)
-        rgba = cmap(norm)
-        rgba[~np.isfinite(data_T)] = (112 / 255, 119 / 255, 128 / 255, 1)
-        return (rgba * 255).astype(np.uint8)
+        # 先切片再映射。按一个 uint32 查表复制整个 RGBA，避免逐通道展开。
+        values = self._sv_data[ping_start:ping_end:step_x, sample_start:sample_end:step_y]
+        indices = color_indices(values, self._vmin, self._vmax)
+        lut = color_lut(self._cmap_name).view(np.uint32).ravel()
+        pixels = lut[indices]
+        pixels[~np.isfinite(values)] = np.array([112, 119, 128, 255], np.uint8).view(np.uint32)[0]
+        return np.ascontiguousarray(pixels.T).view(np.uint8).reshape(*pixels.T.shape, 4)
 
     def _upload_texture(self) -> None:
         if self._sv_data is None:
             return
-        rgba = self._sv_to_rgba()
+        old_steps = self._downsample_x, self._downsample_y
+        self._downsample_x = max(1, int(np.ceil(self._n_pings / self._max_tex_size)))
+        self._downsample_y = max(1, int(np.ceil(self._n_samples / self._max_tex_size)))
+        if old_steps != (self._downsample_x, self._downsample_y):
+            self._noise_tex_dirty = self._school_tex_dirty = True
+        rgba = self._sv_to_rgba(step_x=self._downsample_x, step_y=self._downsample_y)
+        self._upload_rgba(self._texture_id, rgba)
+        self._tex_h, self._tex_w = rgba.shape[:2]
+        self._texture_dirty = False
+
+    @staticmethod
+    def _upload_rgba(texture, rgba):
         tex_h, tex_w = rgba.shape[:2]
-        self._downsample_x = 1
-        self._downsample_y = 1
-        if tex_w > self._max_tex_size:
-            self._downsample_x = int(np.ceil(tex_w / self._max_tex_size))
-        if tex_h > self._max_tex_size:
-            self._downsample_y = int(np.ceil(tex_h / self._max_tex_size))
-        if self._downsample_x > 1 or self._downsample_y > 1:
-            rgba = rgba[::self._downsample_y, ::self._downsample_x]
-            tex_h, tex_w = rgba.shape[:2]
-        glBindTexture(GL_TEXTURE_2D, self._texture_id)
+        glBindTexture(GL_TEXTURE_2D, texture)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
@@ -729,14 +762,14 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
                          GL_RGBA, GL_UNSIGNED_BYTE, rgba)
         finally:
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
-        self._tex_w = tex_w
-        self._tex_h = tex_h
-        self._texture_dirty = False
 
     def _draw_echogram_texture(self) -> None:
         if self._texture_dirty:
             self._upload_texture()
-        glBindTexture(GL_TEXTURE_2D, self._texture_id)
+        self._draw_texture(self._texture_id)
+
+    def _draw_texture(self, texture):
+        glBindTexture(GL_TEXTURE_2D, texture)
         glEnable(GL_TEXTURE_2D)
         sx = self._offset_x
         sy = self._offset_y
@@ -766,29 +799,37 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
 
     # ── 叠加层渲染 ────────────────────────────────────────────
 
-    def _draw_noise_overlay(self) -> None:
-        mask = self._noise_mask
-        if mask is None:
+    def _mask_rgba(self, mask, *, school=False):
+        # 与 Sv 共用采样网格，鱼群的四邻域轮廓也只在掩膜更新时生成。
+        active = np.ascontiguousarray(mask[::self._downsample_x, ::self._downsample_y].T)
+        levels = active.astype(np.uint8)
+        if school:
+            pad = np.pad(active, 1)
+            interior = pad[1:-1, :-2] & pad[1:-1, 2:] & pad[:-2, 1:-1] & pad[2:, 1:-1]
+            levels[active & ~interior] = 2
+            palette = [(0, 0, 0, 0), (0, 255, 0, 64), (0, 128, 0, 230)]
+        else:
+            palette = [(0, 0, 0, 0), (77, 77, 77, 128)]
+        pixels = np.array(palette, np.uint8).view(np.uint32).ravel()[levels]
+        return pixels.view(np.uint8).reshape(*levels.shape, 4)
+
+    def _draw_noise_overlay(self):
+        if self._noise_mask is None:
             return
-        glColor4f(0.3, 0.3, 0.3, 0.5)
-        h, _w = mask.shape
-        # 批量收集所有 quad 顶点
-        verts = []
-        for ping in range(h):
-            row = mask[ping, :]
-            if not np.any(row):
-                continue
-            x0 = self._offset_x + ping * self._zoom_x
-            x1 = x0 + self._zoom_x
-            for start, end in self._find_runs(row):
-                y0 = self._offset_y + start * self._zoom_y
-                y1 = self._offset_y + end * self._zoom_y
-                verts.extend([(x0,y0),(x1,y0),(x1,y1),(x0,y1)])
-        if verts:
-            glBegin(GL_QUADS)
-            for v in verts:
-                glVertex2f(v[0], v[1])
-            glEnd()
+        if self._noise_tex_dirty:
+            self._noise_tex = self._noise_tex or int(glGenTextures(1))
+            self._upload_rgba(self._noise_tex, self._mask_rgba(self._noise_mask))
+            self._noise_tex_dirty = False
+        self._draw_texture(self._noise_tex)
+
+    def _draw_school_overlay(self):
+        if self._school_mask is None:
+            return
+        if self._school_tex_dirty:
+            self._school_tex = self._school_tex or int(glGenTextures(1))
+            self._upload_rgba(self._school_tex, self._mask_rgba(self._school_mask, school=True))
+            self._school_tex_dirty = False
+        self._draw_texture(self._school_tex)
 
     def _draw_named_lines(self) -> None:
         """绘制当前可见命名线；颜色按稳定插入顺序分配。"""
@@ -1088,82 +1129,24 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
             glVertex2f(x, y)
         glEnd()
 
-    def _draw_school_overlay(self) -> None:
-        mask = self._school_mask
-        if mask is None:
-            return
-        h, w = mask.shape  # (n_pings, n_samples)
-        # 填充半透明绿色
-        glColor4f(0.0, 1.0, 0.0, 0.25)
-        glBegin(GL_QUADS)
-        for ping in range(h):
-            row = mask[ping, :]
-            if not np.any(row):
-                continue
-            for start, end in self._find_runs(row):
-                x0 = self._offset_x + ping * self._zoom_x
-                x1 = x0 + self._zoom_x
-                y0 = self._offset_y + start * self._zoom_y
-                y1 = self._offset_y + end * self._zoom_y
-                glVertex2f(x0, y0)
-                glVertex2f(x1, y0)
-                glVertex2f(x1, y1)
-                glVertex2f(x0, y1)
-        glEnd()
-        # 边界线条 — 批量绘制
-        self._draw_school_boundaries(mask, h, w)
-
-    def _draw_school_boundaries(self, mask, h, w) -> None:
-        """绘制鱼群边界线条 — 向量化边界检测，Echoview 风格深色边界"""
-        # 向量化检测边界（避免 Python 双重循环）
-        # 下边界：mask 为 True 且下方为 False 或越界
-        bottom_edge = mask.copy()
-        bottom_edge[:-1, :] &= ~mask[1:, :]
-        # 右边界：mask 为 True 且右方为 False 或越界
-        right_edge = mask.copy()
-        right_edge[:, :-1] &= ~mask[:, 1:]
-
-        # 提取边界坐标
-        bottom_pings, bottom_samples = np.where(bottom_edge)
-        right_pings, right_samples = np.where(right_edge)
-
-        glColor4f(0.0, 0.5, 0.0, 0.9)
-        glLineWidth(1.5)
-        glBegin(GL_LINES)
-        # 下边界线段
-        for i in range(len(bottom_pings)):
-            p, s = int(bottom_pings[i]), int(bottom_samples[i])
-            py = self._offset_y + (s + 1) * self._zoom_y
-            x0 = self._offset_x + p * self._zoom_x
-            x1 = x0 + self._zoom_x
-            glVertex2f(x0, py)
-            glVertex2f(x1, py)
-        # 右边界线段
-        for i in range(len(right_pings)):
-            p, s = int(right_pings[i]), int(right_samples[i])
-            px = self._offset_x + (p + 1) * self._zoom_x
-            y0 = self._offset_y + s * self._zoom_y
-            glVertex2f(px, y0)
-            glVertex2f(px, y0 + self._zoom_y)
-        glEnd()
-
     def _draw_single_targets(self) -> None:
         """绘制单体目标标记（红色十字）。"""
-        if self._single_targets is None:
+        vertices = self._target_vertices
+        if vertices is None or not len(vertices):
             return
         glColor4f(1.0, 0.25, 0.2, 0.95)
         glLineWidth(1.5)
-        half_x = self._zoom_x * 0.35
-        half_y = self._zoom_y * 0.35
-        glBegin(GL_LINES)
-        for ping, sample in self._single_targets:
-            x = self._offset_x + ping * self._zoom_x
-            y = self._offset_y + sample * self._zoom_y
-            glVertex2f(x - half_x, y)
-            glVertex2f(x + half_x, y)
-            glVertex2f(x, y - half_y)
-            glVertex2f(x, y + half_y)
-        glEnd()
+        glPushMatrix()
+        glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT)
+        try:
+            glTranslatef(self._offset_x, self._offset_y, 0)
+            glScalef(self._zoom_x, self._zoom_y, 1)
+            glEnableClientState(GL_VERTEX_ARRAY)
+            glVertexPointer(2, GL_FLOAT, 0, vertices)
+            glDrawArrays(GL_LINES, 0, len(vertices))
+        finally:
+            glPopClientAttrib()
+            glPopMatrix()
 
     def _draw_selection_rect(self) -> None:
         if not (self._select_start and self._select_end):
@@ -1667,23 +1650,3 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         self._select_end = None
         self._fit_to_view()
         self.update()
-
-    # ── 导航（底部缩略图滑块联动）───────────────────────────
-
-    # ── 工具方法 ──────────────────────────────────────────────
-
-    @staticmethod
-    def _find_runs(arr: np.ndarray) -> list:
-        runs = []
-        in_run = False
-        start = 0
-        for i, val in enumerate(arr):
-            if val and not in_run:
-                start = i
-                in_run = True
-            elif not val and in_run:
-                runs.append((start, i))
-                in_run = False
-        if in_run:
-            runs.append((start, len(arr)))
-        return runs
