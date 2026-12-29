@@ -37,11 +37,20 @@ def guard_line_result(host, finished):
     channel = getattr(host, "_current_channel", None)
 
     def accept(result):
+        current_channel = getattr(host, "_current_channel", None)
+        current_manager = getattr(host, "line_manager", None)
+        current_revision = getattr(current_manager, "revision", None)
         if (
-            getattr(host, "_current_channel", None) != channel
-            or host.line_manager is not manager
-            or manager.revision != revision
+            current_channel != channel
+            or current_manager is not manager
+            or current_revision != revision
         ):
+            logger.warning(
+                "Discarding stale result: expected channel=%r revision=%s, "
+                "current channel=%r revision=%s, manager replaced=%s",
+                channel, revision, current_channel, current_revision,
+                current_manager is not manager,
+            )
             host._run_all_chain = False
             host.statusbar.hide_progress()
             host._report_step_result(T("line_stale"))
@@ -652,7 +661,7 @@ class MultiFileRealSedWorker(QThread):
         total = len(self.raw_files)
         for index, path in enumerate(self.raw_files):
             if self.isInterruptionRequested():
-                self.progress.emit("SED 已取消")
+                self.progress.emit(T("msg_sed_cancelled"))
                 return
             self.progress.emit(f"SED: {path.name} [{index + 1}/{total}]")
             stage = "open_raw"
@@ -693,10 +702,10 @@ class MultiFileRealSedWorker(QThread):
                         traceback=traceback.format_exc(),
                     )
                 )
-                self.progress.emit(f"SED 文件失败: {path.name} ({stage})")
+                self.progress.emit(T("msg_sed_file_failed", path=path.name, stage=stage))
 
             if self.isInterruptionRequested():
-                self.progress.emit("SED 已取消")
+                self.progress.emit(T("msg_sed_cancelled"))
                 return
 
         if successful_files == 0:
@@ -704,7 +713,7 @@ class MultiFileRealSedWorker(QThread):
                 f"{failure.path} [{failure.stage}]: {failure.error}"
                 for failure in failures
             )
-            self.error.emit(f"所有 raw 文件的 SED 均处理失败\n{details}")
+            self.error.emit(T("msg_sed_all_failed", details=details))
             return
 
         try:

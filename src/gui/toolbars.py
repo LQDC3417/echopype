@@ -146,7 +146,12 @@ class MainToolBar(QToolBar):
         self.setContentsMargins(0, 0, 0, 0)
 
         self.addAction(self._act("toolbar_import_raw", "import_raw", self.open_clicked, "Ctrl+I"))
-        self.addAction(self._act("toolbar_open_project", "open_project", self.open_project_clicked, "Ctrl+O"))
+        open_project = self._act(
+            "toolbar_open_project", "open_project", self.open_project_clicked, "Ctrl+O"
+        )
+        # 工具栏用短标签给色标范围留出空间，提示保留完整操作名。
+        open_project.setIconText(T("toolbar_open_short"))
+        self.addAction(open_project)
         self.addSeparator()
         run = self._act("toolbar_run_all", "run_play", self.run_clicked, "F5",
                         icon_color="#FFFFFF")

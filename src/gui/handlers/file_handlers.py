@@ -238,7 +238,7 @@ class FileMixin:
             channel_values = list(source["channel"].values)
             available = {_channel_id(value): value for value in channel_values}
             if channel_id not in available:
-                raise ValueError(f"数据中不存在声学通道：{channel_id}")
+                raise ValueError(T("msg_missing_channel", channel=channel_id))
             active = source.sel(channel=[available[channel_id]])
         else:
             active = source
@@ -530,7 +530,7 @@ class FileMixin:
     def _new_project(self):
         """新建项目：选择多个 .raw 文件 → 合并 → 显示"""
         if self._current_worker is not None and self._current_worker.isRunning():
-            self.statusbar.set_status("请等待当前后台任务完成后再切换项目")
+            self.statusbar.set_status(T("msg_project_busy"))
             return
         if not self._confirm_unsaved_changes():
             return
@@ -577,17 +577,15 @@ class FileMixin:
                     f"{item.path} [{item.stage}]: {item.error}\n{item.traceback}"
                     for item in merge_result.failed_files
                 )
-                self._append_error_message(
-                    f"部分 raw 文件处理失败，已继续合并成功文件：\n{details}"
-                )
+                self._append_error_message(T("msg_raw_partial", details=details))
                 choice = QMessageBox.question(
                     self, T("dialog_warning"),
-                    "部分 RAW 文件处理失败。是否明确接受成功文件作为本次调查的完整输入范围？",
+                    T("msg_accept_subset"),
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
                 )
                 if choice == QMessageBox.Yes:
                     self._input_incomplete = False
-                    self.statusbar.set_status("已确认以成功加载的 RAW 子集作为本次完整分析范围")
+                    self.statusbar.set_status(T("msg_subset_accepted"))
         else:
             ds_Sv = merge_result
         """合并加载完成 → 缓存 + 显示"""
@@ -612,7 +610,9 @@ class FileMixin:
         duplicate_count = ds_Sv.attrs.get("merge_duplicate_count", 0)
         gap_indices = ds_Sv.attrs.get("merge_gap_ping_indices", "[]")
         if duplicate_count or gap_indices != "[]":
-            self.statusbar.set_status(f"文件合并完成：{n_pings} pings；重复 ping 去重 {duplicate_count} 个；时间断档后 ping：{gap_indices}")
+            self.statusbar.set_status(
+                T("msg_merge_details", n=n_pings, duplicates=duplicate_count, gaps=gap_indices)
+            )
 
     # ═══════════════════════════════════════════════════════
     # EP 项目：保存
@@ -622,7 +622,7 @@ class FileMixin:
         """保存当前项目为 .ep 文件"""
         worker = getattr(self, "_current_worker", None)
         if worker is not None and worker.isRunning():
-            self.statusbar.set_status("请等待当前处理完成后保存快照")
+            self.statusbar.set_status(T("msg_save_busy"))
             return False
         if not hasattr(self, "_current_raw_files") or not self._current_raw_files:
             QMessageBox.warning(self, T("dialog_warning"), T("msg_no_project"))

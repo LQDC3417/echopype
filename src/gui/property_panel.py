@@ -187,6 +187,9 @@ class ProcessingTab(QWidget):
         self.combo_preset = QComboBox()
         for key, preset in self._presets.items():
             self.combo_preset.addItem(preset["name"], key)
+            self.combo_preset.setItemData(
+                self.combo_preset.count() - 1, preset.get("description", ""), Qt.ToolTipRole
+            )
 
         self.btn_load_preset = QPushButton(T("preset_load"))
         self.btn_load_preset.clicked.connect(self._on_load_preset)
@@ -653,7 +656,14 @@ class ProcessingTab(QWidget):
             if PRESETS_FILE.exists():
                 with open(PRESETS_FILE, 'r', encoding='utf-8') as f:
                     data = yaml.safe_load(f)
-                    return data.get("presets", {})
+                presets = data.get("presets", {})
+                for preset in presets.values():
+                    # 旧版和自定义预设没有翻译键，保留文件中的原文。
+                    for field in ("name", "description"):
+                        key = preset.get(f"{field}_key")
+                        if key and (text := T(key)) != key:
+                            preset[field] = text
+                return presets
         except Exception:
             pass
         return {"default": {"name": T("fileset_default_name"), "description": ""}}

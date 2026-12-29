@@ -45,6 +45,17 @@ from src.gui.handlers import (
 logger = logging.getLogger(__name__)
 
 
+def _result_labels(names):
+    keys = {
+        "noise": "result_noise",
+        "bottom": "result_bottom",
+        "schools": "result_schools",
+        "integration": "result_integration",
+        "real_sed": "result_real_sed",
+    }
+    return [T(keys[name]) if name in keys else name for name in names]
+
+
 class _LogBridge(QObject):
     """信号桥：后台线程 → 主线程日志面板"""
     log_record = Signal(str)
@@ -175,7 +186,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
                 # 原生无参 finished 信号；因此必须轮询运行状态作为关闭兜底。
                 QTimer.singleShot(50, lambda active=worker: self._complete_deferred_close(active))
             event.ignore()
-            self.statusbar.set_status("后台任务结束后将自动关闭")
+            self.statusbar.set_status(T("msg_close_pending"))
             return
         self._save_ui_state()
         super().closeEvent(event)
@@ -265,9 +276,9 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         fm.addAction(self._act(T("new_project"), self._new_project, "Ctrl+N"))
         fm.addAction(self._act(T("open_project"), self._open_project, "Ctrl+O"))
         fm.addAction(self._act(T("save_project"), self._save_project, "Ctrl+S"))
-        fm.addAction(self._act("调查信息...", self._edit_survey_info))
-        fm.addAction(self._act("导出已保存项目的复现说明...", self._export_project_manifest))
-        fm.addAction(self._act("按已保存快照重算积分...", self._replay_saved_project))
+        fm.addAction(self._act(T("menu_survey"), self._edit_survey_info))
+        fm.addAction(self._act(T("menu_manifest"), self._export_project_manifest))
+        fm.addAction(self._act(T("menu_replay"), self._replay_saved_project))
         fm.addSeparator()
 
         # 最近打开的项目
@@ -330,28 +341,32 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         act_en.triggered.connect(lambda: self._switch_language("en"))
         lang_menu.addAction(act_en)
 
-        lines_menu = mb.addMenu("线段设置")
-        lines_menu.addAction(self._act("线段管理...", self._show_line_manager))
-        lines_menu.addAction(self._act("底线检测...", self._detect_bottom))
+        lines_menu = mb.addMenu(T("menu_lines"))
+        lines_menu.addAction(self._act(T("menu_line_manager"), self._show_line_manager))
+        lines_menu.addAction(self._act(T("menu_detect_bottom"), self._detect_bottom))
 
-        data_menu = mb.addMenu("数据")
+        data_menu = mb.addMenu(T("menu_data"))
         self._data_menu_actions = {
             "sv": self._act(T("step_sv"), lambda: self._show_processing_dialog("sv")),
             "bottom": self._act(T("step_bottom"), lambda: self._show_processing_dialog("bottom")),
-            "noise": self._act("噪声去除...", lambda: self._show_processing_dialog("noise")),
-            "schools": self._act("鱼群检测...", lambda: self._show_processing_dialog("schools")),
-            "integration": self._act("回声积分...", lambda: self._show_processing_dialog("integration")),
-            "sed": self._act("SED 单体目标检测...", lambda: self._show_processing_dialog("sed")),
+            "noise": self._act(T("menu_noise"), lambda: self._show_processing_dialog("noise")),
+            "schools": self._act(
+                T("menu_schools"), lambda: self._show_processing_dialog("schools")
+            ),
+            "integration": self._act(
+                T("menu_echo_integration"), lambda: self._show_processing_dialog("integration")
+            ),
+            "sed": self._act(T("menu_sed"), lambda: self._show_processing_dialog("sed")),
         }
         for action in self._data_menu_actions.values():
             data_menu.addAction(action)
 
         # ── 分析 ──
         am = mb.addMenu(T("menu_analysis"))
-        am.addAction(self._act("质量检查", self._run_quality_check))
-        am.addAction(self._act("多频分析", self._run_multifreq_analysis))
-        am.addAction(self._act("Sv 统计", self._run_sv_stats))
-        am.addAction(self._act("Transect 分段", self._run_transect_split))
+        am.addAction(self._act(T("menu_quality"), self._run_quality_check))
+        am.addAction(self._act(T("btn_multifreq"), self._run_multifreq_analysis))
+        am.addAction(self._act(T("menu_sv_stats"), self._run_sv_stats))
+        am.addAction(self._act(T("btn_transect_split"), self._run_transect_split))
         am.addSeparator()
         am.addAction(self._act(T("menu_export_schools"), self._export_schools))
 
@@ -448,7 +463,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.echo_toolbar.set_editable_lines(editable)
         combo = self.echo_toolbar.line_combo
         if combo.findData(self._active_line_id) < 0:
-            self._active_line_id = combo.currentData() or "bottom"
+            self._active_line_id = combo.currentData() or LineManager.BOTTOM_ID
         with QSignalBlocker(combo):
             combo.setCurrentIndex(combo.findData(self._active_line_id))
         self.property_panel.set_lines(self.line_manager, self._active_line_id)
@@ -500,7 +515,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
                 region = self.analysis_region
                 protected = {region.upper_line_id, region.lower_line_id} if region else set()
                 self.line_manager.delete_line(line_id, protected_ids=protected)
-                if line_id == "bottom":
+                if line_id == LineManager.BOTTOM_ID:
                     self._bottom_line = None
                     self._bottom_manually_edited = False
                     self._invalidate_analysis_region_cache()
@@ -529,20 +544,25 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.echo_toolbar.mode_combo.setCurrentIndex(MouseMode.DRAW_LINE.value)
         self._current_mode = MouseMode.DRAW_LINE
         self.echogram.set_mouse_mode(MouseMode.DRAW_LINE.value)
-        self.statusbar.set_status(f"绘制线段: {self.line_manager.get(self._active_line_id).name}")
+        name = self.line_manager.get(self._active_line_id).name
+        self.statusbar.set_status(T("line_drawing", name=name))
 
     def _show_line_manager(self):
         """最小线段管理入口：新增引用偏移线，完整编辑仍保留现有底线工作流。"""
-        name, accepted = QInputDialog.getText(self, "新增线段", "线段名称")
+        name, accepted = QInputDialog.getText(self, T("line_add_title"), T("line_name"))
         if not accepted:
             return
         # 新线尚未加入模型，因此可以安全引用当前活动线（默认就是 Surface）。
         references = list(self.line_manager)
         labels = [line.name for line in references]
-        reference_name, accepted = QInputDialog.getItem(self, "线段基准", "参考线", labels, 0, False)
+        reference_name, accepted = QInputDialog.getItem(
+            self, T("line_base_title"), T("line_base"), labels, 0, False
+        )
         if not accepted:
             return
-        offset, accepted = QInputDialog.getDouble(self, "线段偏移", "偏移 (m；正数向下)", 0.0, -10000, 10000, 2)
+        offset, accepted = QInputDialog.getDouble(
+            self, T("line_offset_title"), T("line_distance"), 0.0, -10000, 10000, 2
+        )
         if not accepted:
             return
         reference = next(line for line in references if line.name == reference_name)
@@ -585,7 +605,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
 
         lines = [(line.id, line.name) for line in self.line_manager if line.visible]
         if len(lines) < 2:
-            QMessageBox.warning(self, T("dialog_warning"), "请先创建或检测至少两条线段。")
+            QMessageBox.warning(self, T("dialog_warning"), T("line_need_pair"))
             return
         region = self.analysis_region
         dialog = AnalysisRegionDialog(
@@ -628,7 +648,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
             QMessageBox.warning(self, T("dialog_warning"), T("msg_load_data_first"))
             return
         if self._current_worker is not None and self._current_worker.isRunning():
-            self.statusbar.set_status("请等待当前后台任务完成后再执行新的数据处理")
+            self.statusbar.set_status(T("msg_processing_busy"))
             return
         self.dock_right.show()
         self.dock_right.raise_()
@@ -1051,7 +1071,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         current = self._current_worker
         if current is not None and current.isRunning():
             self.statusbar.hide_progress()
-            self.statusbar.set_status("请等待当前后台任务完成后再执行新的数据处理")
+            self.statusbar.set_status(T("msg_processing_busy"))
             return False
         if current is not None:
             self._release_worker(current)
@@ -1085,22 +1105,19 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
     def _mark_results_stale(self, *names: str) -> None:
         self._stale_results.update(names)
         self._mark_project_dirty()
-        labels = {"noise": "去噪", "bottom": "底线", "schools": "鱼群", "integration": "积分", "real_sed": "SED"}
-        text = "、".join(labels.get(name, name) for name in names)
+        text = T("list_separator").join(_result_labels(names))
         if text:
-            self.statusbar.set_status(f"参数已变更：{text}结果需要重新计算")
+            self.statusbar.set_status(T("msg_recompute", items=text))
         self._refresh_workbench()
 
     def _ensure_result_exportable(self, *names: str) -> bool:
         """阻止过期或不完整分析结果进入正式文件导出。"""
         blocked = set(names) & (self._stale_results | self._incomplete_results)
         if self._input_incomplete and names:
-            reason = "当前项目包含未确认接受的 RAW 文件失败，分析成果不能正式导出。"
+            reason = T("msg_export_incomplete")
         elif blocked:
-            labels = {"noise": "去噪", "bottom": "底线", "schools": "鱼群", "integration": "积分", "real_sed": "SED"}
-            reason = "以下结果已过期或不完整，请重算后再导出：" + "、".join(
-                labels.get(name, name) for name in sorted(blocked)
-            )
+            items = T("list_separator").join(_result_labels(sorted(blocked)))
+            reason = T("msg_export_stale", items=items)
         else:
             return True
         QMessageBox.warning(self, T("dialog_warning"), reason)
@@ -1119,21 +1136,26 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.plot_card.set_analysis_region(
             self._surface_depth_m if ds is not None and self._analysis_region_enabled else None
         )
-        labels = {"noise": "去噪", "bottom": "底线", "schools": "鱼群", "integration": "积分", "real_sed": "SED"}
         cfg = (self._config or {}).get("integration", {})
         details = ""
         if ds is not None:
-            channel = str(ds.channel.values[0]) if "channel" in ds.coords else "单通道"
+            channel = (
+                str(ds.channel.values[0]) if "channel" in ds.coords else T("nav_single_channel")
+            )
             variable = "Sv_corrected" if "Sv_corrected" in ds else "Sv"
-            region = "已限定分析区域" if self._analysis_region_enabled else "全水柱（积分仍应用表线深度）"
-            details = (f"分析通道：{channel}\n分析变量：{variable} · {region}\n"
-                       f"EDSU：{cfg.get('esu_size', 500)} {cfg.get('esu_type', 'pings')} · 层宽 {cfg.get('layer_width', 5)} m")
+            region = T("nav_region_active" if self._analysis_region_enabled else "nav_full_column")
+            details = T(
+                "nav_analysis", channel=channel, variable=variable, region=region,
+                size=cfg.get("esu_size", 500), unit=cfg.get("esu_type", "pings"),
+                width=cfg.get("layer_width", 5),
+            )
         self.left_panel.update_survey(
             getattr(self, "_current_raw_files", ()), self._config, has_data=ds is not None,
             busy=busy,
             project_path=getattr(self, "_current_project_path", None),
             has_results=self._integration_df is not None or self._schools_df is not None,
-            stale_results=[labels.get(k, k) for k in sorted(self._stale_results)], status_text=details,
+            stale_results=_result_labels(sorted(self._stale_results)),
+            status_text=details,
         )
 
     def _on_workflow_requested(self, action):
@@ -1147,12 +1169,13 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         reservoir = (self._config or {}).get("reservoir")
         if not isinstance(reservoir, dict):
             reservoir = {}
-        initial_name = str(reservoir.get("name") or "淡水调查").strip()
+        initial_name = str(reservoir.get("name") or T("nav_survey")).strip()
         initial_region = str(reservoir.get("region", "")).strip()
-        name, ok = QInputDialog.getText(self, "调查信息", "调查名称：", text=initial_name)
+        title = T("nav_action_survey")
+        name, ok = QInputDialog.getText(self, title, T("survey_name"), text=initial_name)
         if not ok or not name.strip():
             return
-        region, ok = QInputDialog.getText(self, "调查信息", "水域 / 调查地点：", text=initial_region)
+        region, ok = QInputDialog.getText(self, title, T("survey_region"), text=initial_region)
         if not ok:
             return
         new_name = name.strip()
@@ -1170,13 +1193,15 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         from src.core.ep_project import EpProject
         path = getattr(self, "_current_project_path", None)
         if not path:
-            QMessageBox.information(self, "复现说明", "请先保存项目；说明对应磁盘上的已保存快照。")
+            QMessageBox.information(self, T("manifest_title"), T("manifest_save_first"))
             return
-        output, _ = QFileDialog.getSaveFileName(self, "导出已保存快照说明", str(Path(path).with_suffix(".json")), "JSON (*.json)")
+        output, _ = QFileDialog.getSaveFileName(
+            self, T("manifest_export"), str(Path(path).with_suffix(".json")), "JSON (*.json)"
+        )
         if output:
             try:
                 EpProject.load(Path(path)).export_manifest(Path(output))
-                self.statusbar.set_status(f"已导出已保存快照说明：{output}")
+                self.statusbar.set_status(T("manifest_exported", path=output))
             except Exception as exc:
                 self._append_error_message(str(exc))
 
@@ -1186,15 +1211,17 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         from src.gui.workers import ReplayProjectWorker
         path = getattr(self, "_current_project_path", None)
         if not path:
-            QMessageBox.information(self, "快照重算", "请先保存项目。重算使用已保存的参数和区域，结果写入独立目录。")
+            QMessageBox.information(self, T("replay_title"), T("replay_save_first"))
             return
-        parent = QFileDialog.getExistingDirectory(self, "选择重算结果父目录（将创建独立子目录）")
+        parent = QFileDialog.getExistingDirectory(self, T("replay_folder"))
         if not parent:
             return
         output = Path(parent) / f"replay-{datetime.now():%Y%m%d-%H%M%S-%f}"
         worker = ReplayProjectWorker(path, output)
         worker.progress.connect(self.statusbar.set_status)
-        self._start_worker(worker, lambda result: self.statusbar.set_status(f"快照积分重算完成：{result}"))
+        self._start_worker(
+            worker, lambda result: self.statusbar.set_status(T("replay_complete", path=result))
+        )
 
     def _append_error_message(self, msg: str) -> None:
         """将后台错误写入可滚动消息面板，不阻塞主窗口。"""

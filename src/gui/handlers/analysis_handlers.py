@@ -148,7 +148,7 @@ class AnalysisMixin:
         if failures:
             self._incomplete_results.add("real_sed")
             details = "\n".join(
-                f"SED 文件失败: {failure.path} [{failure.stage}]: {failure.error}"
+                T("msg_sed_failure", path=failure.path, stage=failure.stage, error=failure.error)
                 for failure in failures
             )
             self._append_error_message(details)
@@ -163,7 +163,7 @@ class AnalysisMixin:
         if n == 0:
             self.echogram.clear_single_targets()
             self._refresh_workbench()
-            QMessageBox.information(self, T("msg_real_sed_done"), T("msg_real_sed_none"))
+            QMessageBox.information(self, T("msg_real_sed_done", n=n), T("msg_real_sed_none"))
             return
         self.echogram.set_single_targets(targets_df)
         self.statusbar.set_status(T("msg_real_sed_done", n=n))

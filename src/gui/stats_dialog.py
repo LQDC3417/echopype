@@ -590,8 +590,8 @@ class StatsDialog(QDialog):
             kind in getattr(parent, "_stale_results", set())
             or kind in getattr(parent, "_incomplete_results", set())
         ):
-            channel = getattr(parent, "_current_channel", "") or "未记录通道"
-            data_lines.append(f"历史/过期结果 · 通道 {channel}")
+            channel = getattr(parent, "_current_channel", "") or T("stats_unknown_channel")
+            data_lines.append(T("stats_stale_channel", channel=channel))
         data_lines.append("\t".join(headers))
         for row in rows:
             row_data = []

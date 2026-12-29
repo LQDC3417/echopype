@@ -46,9 +46,37 @@ _TEXTS = {
     "nav_results_ready": {"zh": "已有分析结果", "en": "Analysis results available"},
     "nav_pending": {"zh": "待检查质量与分析区域", "en": "Review quality and analysis region"},
     "nav_stale": {"zh": "待重算：{items}", "en": "Recompute: {items}"},
+    "list_separator": {"zh": "、 ", "en": ", "},
+    "result_noise": {"zh": "去噪", "en": "Noise removal"},
+    "result_bottom": {"zh": "底线", "en": "Bottom"},
+    "result_schools": {"zh": "鱼群", "en": "Schools"},
+    "result_integration": {"zh": "积分", "en": "Integration"},
+    "result_real_sed": {"zh": "SED", "en": "SED"},
+    "nav_single_channel": {"zh": "单通道", "en": "Single channel"},
+    "nav_region_active": {"zh": "已限定分析区域", "en": "Selected region"},
+    "nav_full_column": {
+        "zh": "全水柱（积分仍应用表线深度）",
+        "en": "Full water column (integration uses the surface line)",
+    },
+    "nav_analysis": {
+        "zh": "分析通道：{channel}\n分析变量：{variable} · {region}\nEDSU：{size} {unit} · 层宽 {width} m",
+        "en": (
+            "Channel: {channel}\nVariable: {variable} · {region}\n"
+            "EDSU: {size} {unit} · Layer width: {width} m"
+        ),
+    },
     "nav_loaded": {"zh": "{count} 个源文件 · {status}", "en": "{count} source files · {status}"},
     "task_processing": {"zh": "处理", "en": "Processing"},
     "task_integration": {"zh": "积分", "en": "Integration"},
+    "line_drawing": {"zh": "绘制线段: {name}", "en": "Drawing line: {name}"},
+    "line_add_title": {"zh": "新增线段", "en": "Add Line"},
+    "line_base_title": {"zh": "线段基准", "en": "Line Reference"},
+    "line_offset_title": {"zh": "线段偏移", "en": "Line Offset"},
+    "line_need_pair": {"zh": "请先创建或检测至少两条线段。", "en": "Create or detect at least two lines first."},
+    "line_bad_length": {
+        "zh": "线段 {line} 点数异常：得到 {actual}，预期 {expected}",
+        "en": "Line {line} has {actual} points. Expected {expected}.",
+    },
     "line_updated": {"zh": "线段已更新：{name}", "en": "Line updated: {name}"},
     "line_manage": {"zh": "线段管理", "en": "Line management"},
     "line_new": {"zh": "新增", "en": "New"},
@@ -182,6 +210,44 @@ _TEXTS = {
     "import_raw_files": {"zh": "导入 Raw 文件...", "en": "Import Raw Files..."},
     "open_config": {"zh": "打开配置文件...", "en": "Open Config..."},
     "save_config": {"zh": "保存配置...", "en": "Save Config..."},
+    "menu_survey": {"zh": "调查信息...", "en": "Survey Information..."},
+    "menu_manifest": {"zh": "导出已保存项目的复现说明...", "en": "Export Saved Project Manifest..."},
+    "menu_replay": {"zh": "按已保存快照重算积分...", "en": "Recompute Integration from Saved Snapshot..."},
+    "menu_lines": {"zh": "线段设置", "en": "Lines"},
+    "menu_line_manager": {"zh": "线段管理...", "en": "Manage Lines..."},
+    "menu_detect_bottom": {"zh": "底线检测...", "en": "Detect Bottom..."},
+    "menu_data": {"zh": "数据", "en": "Data"},
+    "menu_noise": {"zh": "噪声去除...", "en": "Noise Removal..."},
+    "menu_schools": {"zh": "鱼群检测...", "en": "School Detection..."},
+    "menu_echo_integration": {"zh": "回声积分...", "en": "Echo Integration..."},
+    "menu_sed": {"zh": "SED 单体目标检测...", "en": "Single Target Detection (SED)..."},
+    "menu_quality": {"zh": "质量检查", "en": "Quality Check"},
+    "menu_sv_stats": {"zh": "Sv 统计", "en": "Sv Statistics"},
+    "survey_name": {"zh": "调查名称：", "en": "Survey name:"},
+    "survey_region": {"zh": "水域 / 调查地点：", "en": "Water body / survey site:"},
+    "manifest_title": {"zh": "复现说明", "en": "Project Manifest"},
+    "manifest_save_first": {
+        "zh": "请先保存项目；说明对应磁盘上的已保存快照。",
+        "en": "Save the project first. The manifest describes the snapshot on disk.",
+    },
+    "manifest_export": {"zh": "导出已保存快照说明", "en": "Export Saved Snapshot Manifest"},
+    "manifest_exported": {
+        "zh": "已导出已保存快照说明：{path}",
+        "en": "Saved snapshot manifest exported to {path}",
+    },
+    "replay_title": {"zh": "快照重算", "en": "Recompute from Snapshot"},
+    "replay_save_first": {
+        "zh": "请先保存项目。重算使用已保存的参数和区域，结果写入独立目录。",
+        "en": "Save first. Recompute with the saved settings and region in a new folder.",
+    },
+    "replay_folder": {
+        "zh": "选择重算结果父目录（将创建独立子目录）",
+        "en": "Choose a parent folder for the new results folder",
+    },
+    "replay_complete": {
+        "zh": "快照积分重算完成：{path}",
+        "en": "Integration recomputed from snapshot: {path}",
+    },
     "menu_export": {"zh": "导出结果...", "en": "Export Results..."},
     "quit": {"zh": "退出", "en": "Quit"},
 
@@ -217,6 +283,7 @@ _TEXTS = {
 
     # ── 工具栏 ──
     "toolbar_import": {"zh": "导入数据", "en": "Import Data"},
+    "toolbar_open_short": {"zh": "打开项目", "en": "Open"},
     "toolbar_open_project": {"zh": "打开项目", "en": "Open Project"},
     "toolbar_open_config": {"zh": "打开配置", "en": "Open Config"},
     "toolbar_save_config": {"zh": "保存配置", "en": "Save Config"},
@@ -301,6 +368,20 @@ _TEXTS = {
 
     # 预设配置
     "preset_group": {"zh": "预设配置", "en": "Preset Config"},
+    "preset_reservoir_name": {"zh": "水库调查", "en": "Reservoir Survey"},
+    "preset_reservoir_description": {
+        "zh": "适用于淡水水库的中小型鱼类调查",
+        "en": "Small and medium-sized fish in freshwater reservoirs",
+    },
+    "preset_river_name": {"zh": "河流调查", "en": "River Survey"},
+    "preset_river_description": {"zh": "适用于流动水体的鱼类调查", "en": "Fish in flowing waters"},
+    "preset_ocean_name": {"zh": "海洋调查", "en": "Ocean Survey"},
+    "preset_ocean_description": {
+        "zh": "适用于海洋环境的大型鱼类和鱼群调查",
+        "en": "Large fish and schools in marine environments",
+    },
+    "preset_default_name": {"zh": "默认配置", "en": "Default Config"},
+    "preset_default_description": {"zh": "通用默认参数", "en": "General-purpose settings"},
     "preset_load": {"zh": "加载", "en": "Load"},
     "preset_save": {"zh": "保存", "en": "Save"},
     "preset_loaded": {"zh": "预设已加载", "en": "Preset Loaded"},
@@ -594,6 +675,81 @@ _TEXTS = {
     "msg_no_project": {"zh": "当前没有项目可保存（请先新建项目）", "en": "No project to save (create a new project first)"},
     "msg_project_saved": {"zh": "项目已保存: {path}", "en": "Project saved: {path}"},
     "msg_project_opened": {"zh": "项目已打开: {name}", "en": "Project opened: {name}"},
+    "msg_close_pending": {
+        "zh": "后台任务结束后将自动关闭",
+        "en": "This window will close when the task finishes.",
+    },
+    "msg_processing_busy": {
+        "zh": "请等待当前后台任务完成后再执行新的数据处理",
+        "en": "Wait for the current task to finish before starting another.",
+    },
+    "msg_save_busy": {
+        "zh": "请等待当前处理完成后保存快照",
+        "en": "Wait for processing to finish before saving a snapshot.",
+    },
+    "msg_recompute": {"zh": "参数已变更：{items}结果需要重新计算", "en": "Settings changed. Recompute: {items}"},
+    "msg_export_incomplete": {
+        "zh": "当前项目包含未确认接受的 RAW 文件失败，分析成果不能正式导出。",
+        "en": "Confirm the subset of RAW files loaded successfully before exporting results.",
+    },
+    "msg_export_stale": {
+        "zh": "以下结果已过期或不完整，请重算后再导出：{items}",
+        "en": "Recompute these outdated or incomplete results before export: {items}",
+    },
+    "msg_missing_channel": {
+        "zh": "数据中不存在声学通道：{channel}",
+        "en": "Acoustic channel not found: {channel}",
+    },
+    "msg_raw_partial": {
+        "zh": "部分 raw 文件处理失败，已继续合并成功文件：\n{details}",
+        "en": "Some RAW files failed. The remaining files were merged.\n{details}",
+    },
+    "msg_accept_subset": {
+        "zh": "部分 RAW 文件处理失败。是否明确接受成功文件作为本次调查的完整输入范围？",
+        "en": "Some RAW files failed. Use the successfully loaded files as the entire survey?",
+    },
+    "msg_subset_accepted": {
+        "zh": "已确认以成功加载的 RAW 子集作为本次完整分析范围",
+        "en": "The loaded RAW files now define the entire survey.",
+    },
+    "msg_merge_details": {
+        "zh": "文件合并完成：{n} pings；重复 ping 去重 {duplicates} 个；时间断档后 ping：{gaps}",
+        "en": "Merged {n} pings. Duplicates removed: {duplicates}. Pings after time gaps: {gaps}",
+    },
+    "msg_bottom_bad_length": {
+        "zh": "底线检测结果长度异常：得到 {actual} 个点，期望 {expected} 个点",
+        "en": "Bottom detection returned {actual} points. Expected {expected}.",
+    },
+    "msg_bottom_empty": {
+        "zh": "底线检测完成，但结果全部为空：有效点 0/{total}",
+        "en": "Bottom detection found no valid points (0/{total}).",
+    },
+    "msg_region_excluded": {
+        "zh": "分析区域排除 {n} 个边界缺失、交叉或越界的 ping",
+        "en": "Excluded {n} pings with missing, crossed or out-of-range boundaries.",
+    },
+    "msg_noise_unconfirmed": {
+        "zh": "当前项目的自动去噪策略尚未确认，请先在处理面板明确选择后再重算。",
+        "en": "Choose an automatic denoising policy in the processing panel before recomputing.",
+    },
+    "msg_sed_cancelled": {"zh": "SED 已取消", "en": "SED cancelled"},
+    "msg_sed_file_failed": {
+        "zh": "SED 文件失败: {path} ({stage})",
+        "en": "SED failed for {path} ({stage})",
+    },
+    "msg_sed_failure": {
+        "zh": "SED 文件失败: {path} [{stage}]: {error}",
+        "en": "SED failed for {path} [{stage}]: {error}",
+    },
+    "msg_sed_all_failed": {
+        "zh": "所有 raw 文件的 SED 均处理失败\n{details}",
+        "en": "SED failed for all RAW files\n{details}",
+    },
+    "stats_unknown_channel": {"zh": "未记录通道", "en": "Unknown channel"},
+    "stats_stale_channel": {
+        "zh": "历史/过期结果 · 通道 {channel}",
+        "en": "Historical or stale results · Channel {channel}",
+    },
     "msg_project_busy": {
         "zh": "请等待当前后台任务完成后再切换项目",
         "en": "Wait for the current task to finish before switching projects.",
@@ -758,7 +914,7 @@ _TEXTS = {
 
     # ── 语言切换 ──
     "menu_language": {"zh": "语言(&L)", "en": "&Language"},
-    "lang_zh": {"zh": "中文", "en": "中文"},
+    "lang_zh": {"zh": "中文", "en": "Chinese"},
     "lang_en": {"zh": "English", "en": "English"},
     "lang_switch_prompt": {
         "zh": "语言已切换为中文，重启应用后生效",
@@ -786,7 +942,10 @@ _TEXTS = {
     "step_done_fmt": {"zh": "{name} · {detail}", "en": "{name} · {detail}"},
     "step_esu_fmt": {"zh": "{n} ESU · 已叠加", "en": "{n} ESU · overlaid"},
     "step_schools_count_fmt": {"zh": "{n} 群", "en": "{n} schools"},
-    "plot_title_fmt": {"zh": "深度 (m) · {channel} Volume Backscattering Strength Sv (dB re 1 m⁻¹)", "en": "Depth (m) · {channel} Volume Backscattering Strength Sv (dB re 1 m⁻¹)"},
+    "plot_title_fmt": {
+        "zh": "深度 (m) · {channel} · Sv (dB re 1 m⁻¹)",
+        "en": "Depth (m) · {channel} · Sv (dB re 1 m⁻¹)",
+    },
     "plot_title_default": {"zh": "深度 (m) · Sv (dB re 1 m⁻¹)", "en": "Depth (m) · Sv (dB re 1 m⁻¹)"},
     "probe_ping": {"zh": "Ping", "en": "Ping"},
     "probe_depth": {"zh": "深度", "en": "Depth"},

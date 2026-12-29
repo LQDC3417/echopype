@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -119,6 +120,8 @@ class LeftPanel(QWidget):
         var_layout.setContentsMargins(8, 12, 8, 8)
         self.variable_list = VariableListWidget()
         self.variable_list.setObjectName("layerTree")
+        # 调查摘要换行时，允许图层列表让出空白高度，保留快捷操作。
+        self.variable_list.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.variable_list.setMinimumHeight(72)
         self.variable_list.variable_selected.connect(self.variable_selected)
         hint = self.lbl_empty_hint = QLabel(T("var_empty_hint"))
@@ -181,7 +184,7 @@ class LeftPanel(QWidget):
         elif has_data:
             result_status = T("nav_results_ready") if has_results else T("nav_pending")
             if stale_results:
-                result_status = T("nav_stale", items="、".join(stale_results))
+                result_status = T("nav_stale", items=T("list_separator").join(stale_results))
             status = T("nav_loaded", count=count, status=result_status)
         else:
             status = T("nav_empty_hint")

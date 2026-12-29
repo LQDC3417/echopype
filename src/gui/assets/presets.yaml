@@ -4,6 +4,8 @@
 presets:
   # 水库调查预设
   reservoir:
+    name_key: preset_reservoir_name
+    description_key: preset_reservoir_description
     name: "水库调查"
     description: "适用于淡水水库的中小型鱼类调查"
     processing:
@@ -43,6 +45,8 @@ presets:
 
   # 河流调查预设
   river:
+    name_key: preset_river_name
+    description_key: preset_river_description
     name: "河流调查"
     description: "适用于流动水体的鱼类调查"
     processing:
@@ -82,6 +86,8 @@ presets:
 
   # 海洋调查预设
   ocean:
+    name_key: preset_ocean_name
+    description_key: preset_ocean_description
     name: "海洋调查"
     description: "适用于海洋环境的大型鱼类和鱼群调查"
     processing:
@@ -118,6 +124,8 @@ presets:
 
   # 默认预设
   default:
+    name_key: preset_default_name
+    description_key: preset_default_description
     name: "默认配置"
     description: "通用默认参数"
     processing:
