@@ -246,92 +246,125 @@ class ProcessingTab(QWidget):
 
         self.combo_bottom_method = QComboBox()
         self.combo_bottom_method.addItems(["basic", "enhanced", "afsc"])
+        self.combo_bottom_method.setCurrentText("enhanced")
         self.combo_bottom_method.currentTextChanged.connect(self._on_bottom_method_changed)
         self.bottom_layout.addRow(T("bottom_method"), self.combo_bottom_method)
 
-        # basic 方法参数
+        self.combo_bottom_source = QComboBox()
+        self.combo_bottom_source.addItem(T("bottom_source_corrected"), "Sv_corrected")
+        self.combo_bottom_source.addItem(T("bottom_source_raw"), "Sv")
+        self.bottom_layout.addRow(T("bottom_source"), self.combo_bottom_source)
+
+        self.spin_search_min = QDoubleSpinBox()
+        self.spin_search_min.setRange(0.0, 500.0)
+        self.spin_search_min.setValue(2.0)
+        self.spin_search_min.setSuffix(" m")
+        self.bottom_layout.addRow(T("bottom_search_min"), self.spin_search_min)
+        self.spin_search_max = QDoubleSpinBox()
+        self.spin_search_max.setRange(0.0, 5000.0)
+        self.spin_search_max.setValue(0.0)
+        self.spin_search_max.setSuffix(" m")
+        self.spin_search_max.setSpecialValueText(T("bottom_search_max_auto"))
+        self.bottom_layout.addRow(T("bottom_search_max"), self.spin_search_max)
+        self.spin_bottom_offset = QDoubleSpinBox()
+        self.spin_bottom_offset.setRange(0.0, 50.0)
+        self.spin_bottom_offset.setValue(0.5)
+        self.spin_bottom_offset.setSuffix(" m")
+        self.bottom_layout.addRow(T("bottom_offset_m"), self.spin_bottom_offset)
+
         self.spin_bottom_thr = QDoubleSpinBox()
         self.spin_bottom_thr.setRange(-70, -20)
         self.spin_bottom_thr.setValue(-40.0)
         self.spin_bottom_thr.setSuffix(" dB")
         self.bottom_layout.addRow(T("bottom_sv_threshold"), self.spin_bottom_thr)
-
-        # enhanced 方法参数
         self.spin_peak_thr = QDoubleSpinBox()
         self.spin_peak_thr.setRange(-80, -10)
         self.spin_peak_thr.setValue(-40.0)
         self.spin_peak_thr.setSuffix(" dB")
         self.bottom_layout.addRow(T("bottom_peak_threshold"), self.spin_peak_thr)
+        self.spin_backstep = QDoubleSpinBox()
+        self.spin_backstep.setRange(0.0, 100.0)
+        self.spin_backstep.setValue(25.0)
+        self.spin_backstep.setSuffix(" dB")
+        self.bottom_layout.addRow(T("bottom_backstep"), self.spin_backstep)
+        self.spin_max_slope = QDoubleSpinBox()
+        self.spin_max_slope.setRange(0.05, 50.0)
+        self.spin_max_slope.setValue(2.0)
+        self.spin_max_slope.setSuffix(" m/ping")
+        self.bottom_layout.addRow(T("bottom_max_slope"), self.spin_max_slope)
+
+        self.bottom_advanced_button = QToolButton()
+        self.bottom_advanced_button.setText(T("advanced_parameters"))
+        self.bottom_advanced_button.setCheckable(True)
+        self.bottom_advanced_button.setChecked(False)
+        self.bottom_advanced_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.bottom_advanced_button.setArrowType(Qt.RightArrow)
+        self.bottom_layout.addRow(self.bottom_advanced_button)
+        self.bottom_advanced_body = QWidget()
+        self.bottom_advanced_layout = QFormLayout(self.bottom_advanced_body)
+        self.bottom_advanced_layout.setContentsMargins(12, 2, 2, 2)
 
         self.spin_disc_thr = QDoubleSpinBox()
         self.spin_disc_thr.setRange(-80, -10)
         self.spin_disc_thr.setValue(-50.0)
         self.spin_disc_thr.setSuffix(" dB")
-        self.bottom_layout.addRow(T("bottom_disc_threshold"), self.spin_disc_thr)
-
+        self.bottom_advanced_layout.addRow(T("bottom_disc_threshold"), self.spin_disc_thr)
         self.spin_sat_thr = QDoubleSpinBox()
         self.spin_sat_thr.setRange(-80, -10)
         self.spin_sat_thr.setValue(-60.0)
         self.spin_sat_thr.setSuffix(" dB")
-        self.bottom_layout.addRow(T("bottom_sat_threshold"), self.spin_sat_thr)
-
-        self.spin_val_window = QSpinBox()
-        self.spin_val_window.setRange(1, 100)
-        self.spin_val_window.setValue(15)
-        self.bottom_layout.addRow(T("bottom_validation_window"), self.spin_val_window)
-
-        self.spin_val_thr = QDoubleSpinBox()
-        self.spin_val_thr.setRange(1.0, 20.0)
-        self.spin_val_thr.setValue(3.0)
-        self.bottom_layout.addRow(T("bottom_validation_threshold"), self.spin_val_thr)
-
+        self.bottom_advanced_layout.addRow(T("bottom_sat_threshold"), self.spin_sat_thr)
         self.spin_smooth_window = QSpinBox()
         self.spin_smooth_window.setRange(1, 50)
         self.spin_smooth_window.setValue(11)
-        self.bottom_layout.addRow(T("bottom_smoothing_window"), self.spin_smooth_window)
-
-        # afsc 方法参数
-        self.spin_search_min = QDoubleSpinBox()
-        self.spin_search_min.setRange(0.0, 500.0)
-        self.spin_search_min.setValue(10.0)
-        self.spin_search_min.setSuffix(" m")
-        self.bottom_layout.addRow(T("bottom_search_min"), self.spin_search_min)
-
+        self.bottom_advanced_layout.addRow(T("bottom_smoothing_window"), self.spin_smooth_window)
         self.spin_window_len = QSpinBox()
         self.spin_window_len.setRange(1, 50)
         self.spin_window_len.setValue(11)
-        self.bottom_layout.addRow(T("bottom_window_len"), self.spin_window_len)
+        self.bottom_advanced_layout.addRow(T("bottom_window_len"), self.spin_window_len)
+        self.spin_min_echo_length = QDoubleSpinBox()
+        self.spin_min_echo_length.setRange(0.0, 20.0)
+        self.spin_min_echo_length.setValue(0.0)
+        self.spin_min_echo_length.setSuffix(" m")
+        self.bottom_advanced_layout.addRow(T("bottom_min_echo_length"), self.spin_min_echo_length)
+        self.chk_second_echo_suppression = QCheckBox(T("bottom_second_echo_suppression"))
+        self.chk_second_echo_suppression.setChecked(True)
+        self.bottom_advanced_layout.addRow(self.chk_second_echo_suppression)
+        self.spin_val_window = QSpinBox()
+        self.spin_val_window.setRange(1, 100)
+        self.spin_val_window.setValue(15)
+        self.bottom_advanced_layout.addRow(T("bottom_validation_window"), self.spin_val_window)
+        self.spin_val_thr = QDoubleSpinBox()
+        self.spin_val_thr.setRange(1.0, 20.0)
+        self.spin_val_thr.setValue(3.0)
+        self.bottom_advanced_layout.addRow(T("bottom_validation_threshold"), self.spin_val_thr)
+        self.spin_max_dropout_pings = QSpinBox()
+        self.spin_max_dropout_pings.setRange(0, 200)
+        self.spin_max_dropout_pings.setValue(10)
+        self.bottom_advanced_layout.addRow(T("bottom_max_dropout_pings"), self.spin_max_dropout_pings)
+        self.spin_bin_skip_from_surface = QSpinBox()
+        self.spin_bin_skip_from_surface.setRange(0, 5000)
+        self.spin_bin_skip_from_surface.setValue(200)
+        self.bottom_advanced_layout.addRow(T("bottom_bin_skip"), self.spin_bin_skip_from_surface)
+        self.bottom_layout.addRow(self.bottom_advanced_body)
+        self.bottom_advanced_body.hide()
+        self.bottom_advanced_button.toggled.connect(self._toggle_bottom_advanced)
 
-        self.spin_backstep = QDoubleSpinBox()
-        self.spin_backstep.setRange(0.0, 100.0)
-        self.spin_backstep.setValue(35.0)
-        self.spin_backstep.setSuffix(" dB")
-        self.bottom_layout.addRow(T("bottom_backstep"), self.spin_backstep)
-
-        # 底部检测按钮
         self.btn_detect_bottom = QPushButton(T("btn_detect_bottom"))
         self.btn_detect_bottom.setProperty("cssClass", "primary")
-
         self.btn_draw_bottom = QPushButton(T("btn_draw_bottom"))
-
         self.btn_update_bottom = QPushButton(T("btn_update_bottom"))
-
         btn_layout = QHBoxLayout()
         btn_layout.addWidget(self.btn_detect_bottom)
         btn_layout.addWidget(self.btn_draw_bottom)
         btn_layout.addWidget(self.btn_update_bottom)
         self.bottom_layout.addRow(btn_layout)
-
         self.btn_detect_bottom.clicked.connect(self.detect_bottom_clicked)
         self.btn_draw_bottom.clicked.connect(self.draw_bottom_clicked)
         self.btn_update_bottom.clicked.connect(self.update_bottom_clicked)
-
         bottom_group.setLayout(self.bottom_layout)
         layout.addWidget(bottom_group)
-
-        # 初始按默认方法（basic）显示对应参数
-        self._on_bottom_method_changed(self.combo_bottom_method.currentText())
-
+        self._on_bottom_method_changed("enhanced")
         # ── 鱼群检测参数 ──
         self.school_group = QGroupBox(T("school_group"))
         self.school_layout = QFormLayout()
@@ -671,6 +704,7 @@ class ProcessingTab(QWidget):
         """将各功能参数控件连接到独立变更信号。"""
         bottom_widgets = [
             self.combo_bottom_method,
+            self.combo_bottom_source,
             self.spin_bottom_thr,
             self.spin_peak_thr,
             self.spin_disc_thr,
@@ -681,12 +715,19 @@ class ProcessingTab(QWidget):
             self.spin_search_min,
             self.spin_window_len,
             self.spin_backstep,
+            self.spin_search_max,
+            self.spin_bottom_offset,
+            self.spin_max_slope,
+            self.spin_min_echo_length,
+            self.chk_second_echo_suppression,
+            self.spin_max_dropout_pings,
+            self.spin_bin_skip_from_surface,
         ]
         for widget in bottom_widgets:
             signal = (
                 widget.currentTextChanged
                 if isinstance(widget, QComboBox)
-                else widget.valueChanged
+                else (widget.toggled if isinstance(widget, QCheckBox) else widget.valueChanged)
             )
             signal.connect(self._emit_bottom_params)
 
@@ -792,20 +833,43 @@ class ProcessingTab(QWidget):
         self.school_layout.setRowVisible(6, visible)
 
     def _on_bottom_method_changed(self, method: str):
-        """底部检测方法切换：只显示当前方法的参数（QFormLayout 行级显隐）"""
-        # 行索引：0=方法, 1=Sv 阈值(basic), 2-7=enhanced 参数, 8-10=afsc 参数, 11=按钮
-        self.bottom_layout.setRowVisible(1, method == "basic")
-        enhanced_visible = method == "enhanced"
-        for row in range(2, 8):
-            self.bottom_layout.setRowVisible(row, enhanced_visible)
-        afsc_visible = method == "afsc"
-        for row in range(8, 11):
-            self.bottom_layout.setRowVisible(row, afsc_visible)
+        """按方法显隐参数行；高级内容由独立折叠开关控制。"""
+        for widget in (self.combo_bottom_method, self.combo_bottom_source, self.spin_search_min,
+                       self.spin_search_max, self.spin_bottom_offset, self.bottom_advanced_button):
+            self.bottom_layout.setRowVisible(widget, True)
+        for widget, visible in ((self.spin_bottom_thr, method == "basic"),
+                                (self.spin_peak_thr, method in ("enhanced", "afsc")),
+                                (self.spin_backstep, method in ("enhanced", "afsc")),
+                                (self.spin_max_slope, method in ("enhanced", "afsc"))):
+            self.bottom_layout.setRowVisible(widget, visible)
+        self._toggle_bottom_advanced(self.bottom_advanced_button.isChecked())
+
+    def _toggle_bottom_advanced(self, expanded: bool) -> None:
+        self.bottom_advanced_button.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        self.bottom_layout.setRowVisible(self.bottom_advanced_body, expanded)
+        method = self.combo_bottom_method.currentText()
+        for widget, visible in (
+            (self.spin_disc_thr, method == "enhanced"),
+            (self.spin_sat_thr, method == "enhanced"),
+            (self.spin_smooth_window, method == "enhanced"),
+            (self.spin_window_len, method == "afsc"),
+            (self.spin_min_echo_length, method == "enhanced"),
+            (self.chk_second_echo_suppression, method in ("enhanced", "afsc")),
+            (self.spin_val_window, method in ("enhanced", "afsc")),
+            (self.spin_val_thr, method in ("enhanced", "afsc")),
+            (self.spin_max_dropout_pings, method in ("enhanced", "afsc")),
+            (self.spin_bin_skip_from_surface, method == "basic"),
+        ):
+            self.bottom_advanced_layout.setRowVisible(widget, expanded and visible)
 
     def get_bottom_config(self) -> dict:
         return {
             "method": self.combo_bottom_method.currentText(),
+            "source": self.combo_bottom_source.currentData(),
+            "search_max": self.spin_search_max.value() or None,
+            "offset_m": self.spin_bottom_offset.value(),
             "threshold": self.spin_bottom_thr.value(),
+            "bin_skip_from_surface": self.spin_bin_skip_from_surface.value(),
             "peak_threshold": self.spin_peak_thr.value(),
             "discrimination_threshold": self.spin_disc_thr.value(),
             "saturation_threshold": self.spin_sat_thr.value(),
@@ -815,6 +879,10 @@ class ProcessingTab(QWidget):
             "search_min": self.spin_search_min.value(),
             "window_len": self.spin_window_len.value(),
             "backstep": self.spin_backstep.value(),
+            "max_slope_m_per_ping": self.spin_max_slope.value(),
+            "min_echo_length_m": self.spin_min_echo_length.value(),
+            "second_echo_suppression": self.chk_second_echo_suppression.isChecked(),
+            "max_dropout_pings": self.spin_max_dropout_pings.value(),
         }
 
     def get_integration_config(self) -> dict:
@@ -855,6 +923,16 @@ class ProcessingTab(QWidget):
             self.spin_snr.setValue(val)
 
         bottom = proc.get("bottom_detection", {})
+        source_index = self.combo_bottom_source.findData(bottom.get("source", "Sv_corrected"))
+        if source_index >= 0:
+            self.combo_bottom_source.setCurrentIndex(source_index)
+        self.spin_search_max.setValue(float(bottom.get("search_max") or 0.0))
+        self.spin_bottom_offset.setValue(float(bottom.get("offset_m", 0.5)))
+        self.spin_max_slope.setValue(float(bottom.get("max_slope_m_per_ping", 2.0)))
+        self.spin_min_echo_length.setValue(float(bottom.get("min_echo_length_m", 0.0)))
+        self.chk_second_echo_suppression.setChecked(bool(bottom.get("second_echo_suppression", True)))
+        self.spin_max_dropout_pings.setValue(int(bottom.get("max_dropout_pings", 10)))
+        self.spin_bin_skip_from_surface.setValue(int(bottom.get("bin_skip_from_surface", 200)))
         if "threshold" in bottom:
             self.spin_bottom_thr.setValue(bottom["threshold"])
         if "method" in bottom:

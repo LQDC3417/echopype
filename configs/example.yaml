@@ -28,6 +28,9 @@ processing:
     # - enhanced: 增强检测（平滑 + 双阈值 + 相关性验证，参考 Matecho）
     # - afsc: AFSC 算法（Hanning 平滑 + echo envelope，参考 pyEcholab）
     method: "enhanced"
+    source: "Sv_corrected"
+    search_min: 2.0
+    search_max: null
     offset_m: 0.5
     # basic 方法参数
     threshold: -40.0
@@ -40,9 +43,12 @@ processing:
     validation_threshold: 3.0         # 相关性验证倍数
     smoothing_window: 11              # 平滑窗口长度
     # afsc 方法参数
-    search_min: 10.0                  # 最小检测深度 (米)
     window_len: 11                    # Hanning 窗口长度
-    backstep: 35.0                    # 回步值 (dB)
+    backstep: 25.0                    # 回步值 (dB)
+    max_slope_m_per_ping: 2.0
+    min_echo_length_m: 0.0
+    second_echo_suppression: true
+    max_dropout_pings: 10
 
 # 回声积分配置（合并网格分析后）
 integration:

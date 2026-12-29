@@ -33,7 +33,7 @@ def sv_to_linear(Sv: np.ndarray) -> np.ndarray:
     return np.where(np.isfinite(Sv), 10.0 ** (Sv / 10.0), np.nan)
 
 
-def get_sv_array(ds_Sv: xr.Dataset) -> np.ndarray:
+def get_sv_array(ds_Sv: xr.Dataset, source: str | None = None) -> np.ndarray:
     """获取 Sv 2D 数组，优先使用去噪后的 Sv_corrected。
 
     Returns
@@ -41,7 +41,11 @@ def get_sv_array(ds_Sv: xr.Dataset) -> np.ndarray:
     np.ndarray
         shape=(n_pings, n_samples)
     """
-    var = "Sv_corrected" if "Sv_corrected" in ds_Sv else "Sv"
+    if source not in (None, "Sv", "Sv_corrected"):
+        raise ValueError("source must be 'Sv' or 'Sv_corrected'")
+    var = source or ("Sv_corrected" if "Sv_corrected" in ds_Sv else "Sv")
+    if var not in ds_Sv and var == "Sv_corrected":
+        var = "Sv"
     sv = ds_Sv[var]
     if "channel" in sv.dims:
         sv = sv.isel(channel=0)

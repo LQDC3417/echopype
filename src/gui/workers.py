@@ -294,6 +294,12 @@ class DetectSeafloorWorker(QThread):
                 search_min=bottom_cfg.get("search_min", 10.0),
                 window_len=bottom_cfg.get("window_len", 11),
                 backstep=bottom_cfg.get("backstep", 35.0),
+                source=bottom_cfg.get("source", "Sv_corrected"),
+                search_max=bottom_cfg.get("search_max"),
+                max_slope_m_per_ping=bottom_cfg.get("max_slope_m_per_ping", 2.0),
+                min_echo_length_m=bottom_cfg.get("min_echo_length_m", 0.0),
+                second_echo_suppression=bottom_cfg.get("second_echo_suppression", True),
+                max_dropout_pings=bottom_cfg.get("max_dropout_pings", 10),
             )
 
             # 转换：深度(m) → sample index（优先逐 ping 2D depth/echo_range）

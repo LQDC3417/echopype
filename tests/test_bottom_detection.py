@@ -14,6 +14,19 @@ from src.core.bottom_detection import (
 )
 
 
+def _bottom_ds(sv, depth=None, corrected=None):
+    sv = np.asarray(sv, dtype=float)
+    if sv.ndim == 1:
+        sv = sv[None, :]
+    n_pings, n_samples = sv.shape
+    coords = np.tile(np.arange(n_samples, dtype=float), (n_pings, 1)) if depth is None else np.asarray(depth)
+    variables = {"Sv": (("ping_time", "range_sample"), sv),
+                 "depth": (("ping_time", "range_sample"), coords)}
+    if corrected is not None:
+        variables["Sv_corrected"] = (("ping_time", "range_sample"), np.asarray(corrected, dtype=float))
+    return xr.Dataset(variables, coords={"ping_time": np.arange(n_pings), "range_sample": np.arange(n_samples)})
+
+
 @pytest.fixture
 def mock_ds_Sv():
     """创建模拟的 Sv 数据集（带底部回波）"""
@@ -286,3 +299,164 @@ class TestBottomDetectionFixes:
         afsc_b = detect_bottom_afsc(ds, search_min=5.0, window_len=1, offset_m=0.0)
         assert afsc_b[0] < 12.0
         assert afsc_b[1] > 18.0
+
+
+@pytest.mark.parametrize("method", ["enhanced", "afsc"])
+def test_second_echo_suppression_and_weak_midwater(method):
+    sv = np.full((5, 140), -80.0)
+    sv[:, 24:29] = -30.0
+    sv[:, 50:62] = -5.0  # 真底部
+    sv[:, 99:112] = 0.0  # 强二次回波，约为真底深度的两倍
+    if method == "enhanced":
+        def detect(data, **kw):
+            return detect_bottom_enhanced(data, smoothing_window=1, **kw)
+        opts = {"peak_threshold": -20.0, "discrimination_threshold": -40.0}
+    else:
+        def detect(data, **kw):
+            return detect_bottom_afsc(data, window_len=1, **kw)
+        opts = {"peak_threshold": -20.0, "backstep": 15.0}
+    result = detect(_bottom_ds(sv), offset_m=0.0, **opts)
+    assert np.nanmedian(result) < 70.0
+
+    weak = np.full((5, 140), -80.0)
+    weak[:, 24:29] = -55.0  # 低于 peak_threshold，不应压制真深底
+    weak[:, 99:112] = -5.0
+    if method == "enhanced":
+        result = detect(_bottom_ds(weak), offset_m=0.0, **opts)
+    else:
+        result = detect(_bottom_ds(weak), offset_m=0.0, **opts)
+    assert np.nanmedian(result) > 90.0
+
+
+@pytest.mark.parametrize("method", ["enhanced", "afsc"])
+def test_second_echo_suppression_does_not_cascade_to_weak_half_depth_spikes(method):
+    sv = np.full((6, 80), -80.0)
+    sv[:, 12] = -40.0
+    sv[:, 26] = -39.0
+    sv[:, 49:56] = -13.0
+    ds = _bottom_ds(sv)
+    if method == "enhanced":
+        result = detect_bottom_enhanced(
+            ds, smoothing_window=1, peak_threshold=-40.0,
+            discrimination_threshold=-50.0, second_echo_suppression=True,
+            max_slope_m_per_ping=2.0, offset_m=0.0,
+        )
+    else:
+        result = detect_bottom_afsc(
+            ds, window_len=1, peak_threshold=-40.0,
+            second_echo_suppression=True, max_slope_m_per_ping=2.0,
+            offset_m=0.0,
+        )
+    assert np.all(np.isfinite(result))
+    assert 48.0 <= np.median(result) <= 52.0
+
+
+def test_validate_line_keeps_steep_slope_and_masks_isolated_spike_and_ping_zero():
+    from src.core.bottom_detection import _validate_line
+
+    steep = np.linspace(10.0, 35.0, 20)
+    np.testing.assert_allclose(_validate_line(steep, 2.0, 15, 3.0, 10), steep)
+    anomaly = np.array([20.0, 20.1, 19.9, 45.0, 20.0, 20.2])
+    filtered = _validate_line(anomaly, 2.0, 15, 3.0, 10)
+    assert np.isnan(filtered[3])
+    np.testing.assert_allclose(filtered[[0, 1, 2, 4, 5]], anomaly[[0, 1, 2, 4, 5]])
+    first_bad = _validate_line(np.array([80.0, 20.0, 20.1, 19.9, 20.0]), 2.0, 15, 3.0, 10)
+    assert np.isnan(first_bad[0])
+    assert np.all(np.isfinite(first_bad[1:]))
+
+
+def test_soft_bottom_discrimination_edge_stays_stable():
+    sv = np.full((4, 100), -80.0)
+    sv[:, 35:48] = -44.0  # diffuse vegetation layer above peak threshold
+    sv[:, 50:58] = -20.0
+    bottom = detect_bottom_enhanced(_bottom_ds(sv), smoothing_window=1,
+                                    peak_threshold=-30, discrimination_threshold=-50,
+                                    offset_m=0.0)
+    assert np.all(np.isfinite(bottom))
+    assert np.ptp(bottom) < 1.0
+    assert np.nanmedian(bottom) < 50
+
+
+def test_search_bounds_and_shallow_bottom():
+    sv = np.full((3, 80), -80.0)
+    sv[:, 5:12] = -20.0
+    sv[:, 30:40] = -10.0
+    ds = _bottom_ds(sv)
+    shallow = detect_bottom_afsc(ds, search_min=2, search_max=20, window_len=1, offset_m=0)
+    assert np.all(shallow < 20)
+    excluded = detect_bottom_afsc(ds, search_min=20, search_max=25, window_len=1, offset_m=0)
+    assert np.all(np.isnan(excluded))
+
+
+@pytest.mark.parametrize("method", ["basic", "enhanced", "afsc"])
+def test_source_selection_raw_corrected_fallback_and_raw_immutable(method):
+    raw = np.full((4, 80), -80.0)
+    raw[:, 15:22] = -20.0
+    corrected = np.full_like(raw, -80.0)
+    corrected[:, 45:54] = -20.0
+    ds = _bottom_ds(raw, corrected=corrected)
+    original = ds.Sv.values.copy()
+    kwargs = {"offset_m": 0.0}
+    if method == "basic":
+        kwargs.update(threshold=-25, bin_skip_from_surface=0)
+    elif method == "enhanced":
+        kwargs.update(smoothing_window=1, peak_threshold=-30, discrimination_threshold=-40)
+    else:
+        kwargs.update(window_len=1, search_min=2, peak_threshold=-30)
+    raw_bottom = detect_bottom(ds, method=method, source="Sv", **kwargs)
+    corrected_bottom = detect_bottom(ds, method=method, source="Sv_corrected", **kwargs)
+    assert np.nanmedian(raw_bottom) < 30
+    assert np.nanmedian(corrected_bottom) > 40
+    np.testing.assert_array_equal(ds.Sv.values, original)
+    no_corrected = _bottom_ds(raw)
+    fallback = detect_bottom(no_corrected, method=method, source="Sv_corrected", **kwargs)
+    np.testing.assert_allclose(fallback, raw_bottom, equal_nan=True)
+
+
+def test_smooth_ping_does_not_spread_strong_echo_into_nan_gap():
+    ping = np.full(41, -80.0)
+    ping[0:5] = 10.0
+    ping[15:20] = np.nan
+    smoothed = _smooth_ping(ping, window_len=11)
+    assert np.all(np.isnan(smoothed[15:20]))
+    assert smoothed[14] < -70.0
+
+
+def test_processing_tab_bottom_controls_offscreen_roundtrip(monkeypatch):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from src.gui.property_panel import ProcessingTab
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    settings = QSettings("Echopype", "FishAcoustics")
+    previous = settings.value("last_config")
+    settings.remove("last_config")
+    try:
+        tab = ProcessingTab()
+        assert tab.combo_bottom_method.currentText() == "enhanced"
+        assert tab.bottom_advanced_body.isHidden()
+        tab.bottom_advanced_button.setChecked(True)
+        assert not tab.bottom_advanced_body.isHidden()
+        tab.combo_bottom_method.setCurrentText("basic")
+        assert tab.bottom_layout.isRowVisible(tab.spin_bottom_thr)
+        tab.combo_bottom_method.setCurrentText("afsc")
+        assert tab.bottom_layout.isRowVisible(tab.spin_peak_thr)
+        tab.combo_bottom_method.setCurrentText("enhanced")
+        values = {"method": "afsc", "source": "Sv", "search_min": 3.5,
+                  "search_max": None, "offset_m": 1.2, "threshold": -42.0,
+                  "bin_skip_from_surface": 123, "peak_threshold": -38.0,
+                  "discrimination_threshold": -49.0, "saturation_threshold": -58.0,
+                  "backstep": 27.0, "max_slope_m_per_ping": 3.5,
+                  "min_echo_length_m": 0.4, "second_echo_suppression": False,
+                  "validation_window": 17, "validation_threshold": 4.2,
+                  "max_dropout_pings": 12, "smoothing_window": 13, "window_len": 15}
+        tab.load_from_config({"processing": {"bottom_detection": values}})
+        actual = tab.get_bottom_config()
+        assert all(actual[key] == value for key, value in values.items())
+        assert len(values) == 19
+    finally:
+        settings.remove("last_config")
+        if previous is not None:
+            settings.setValue("last_config", previous)
+        app.processEvents()
