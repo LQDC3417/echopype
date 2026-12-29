@@ -241,8 +241,9 @@ class FileMixin:
                 self.line_manager = LineManager()
                 self._active_line_id = LineManager.SURFACE_ID
                 self._surface_depth_m = float(
-                    (self._config or {}).get("surface_line", {}).get("depth_m", 2.0)
+                    self._project_channel_config.get("surface_line", {}).get("depth_m", 2.0)
                 )
+                self.line_manager.set_offset(LineManager.SURFACE_ID, self._surface_depth_m)
                 self._bottom_line = None
                 self._bottom_manually_edited = False
                 self.analysis_region = None

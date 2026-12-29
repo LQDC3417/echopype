@@ -131,7 +131,7 @@ class EchogramRenderer(QOpenGLWidget):
         }
 
         # 网格叠加
-        self._grid_cells = None   # list[dict] — ping_start/end, depth_lo/hi (sample index)
+        self._grid_cells = None   # 每个单元含裁剪包围框及逐段的 ping、sample 边界
         self._grid_values = None  # np.ndarray — 每格的着色值（如 mean_sv）
         self._grid_vmin = -70.0
         self._grid_vmax = -20.0
@@ -420,71 +420,60 @@ class EchogramRenderer(QOpenGLWidget):
         depth_lo_col = "depth_lo" if "depth_lo" in grid_df.columns else "depth_start"
         depth_hi_col = "depth_hi" if "depth_hi" in grid_df.columns else "depth_end"
 
-        coords_2d = None
-        fallback_profile = None
+        sample_edges = None
         if ds_Sv is not None and ("depth" in ds_Sv or "echo_range" in ds_Sv):
-            from src.core.utils import _extract_best_1d_profile, get_vertical_coords_2d
+            from src.core.utils import get_vertical_coords_2d
 
-            coords_2d = get_vertical_coords_2d(ds_Sv, require_physical=True)
-            fallback_profile = _extract_best_1d_profile(coords_2d)
-
-        def _depth_to_sample_bound(profile: np.ndarray, target: float) -> int:
-            finite = np.isfinite(profile)
-            if not finite.any():
-                return int(target)
-            valid = profile[finite]
-            finite_idx = np.flatnonzero(finite)
-            if valid[0] <= valid[-1]:
-                pos = int(np.searchsorted(valid, target, side="left"))
-            else:
-                pos = int(np.searchsorted(-valid, -target, side="left"))
-            if pos >= len(finite_idx):
-                return int(finite_idx[-1]) + 1
-            return int(finite_idx[pos])
+            coords = get_vertical_coords_2d(ds_Sv, require_physical=True)
+            edges = np.unique(grid_df[[depth_lo_col, depth_hi_col]].to_numpy(dtype=float))
+            # 每个剖面一次插值全部层界，保留小数 sample；共享坐标仅算一次。
+            if coords.strides[0] == 0:
+                coords = coords[:1]
+            sample_edges = np.full((len(coords), len(edges)), np.nan)
+            for ping, profile in enumerate(coords):
+                indices = np.flatnonzero(np.isfinite(profile))
+                if len(indices) < 2:
+                    continue
+                if profile[indices[0]] > profile[indices[-1]]:
+                    indices = indices[::-1]
+                sample_edges[ping] = np.interp(edges, profile[indices], indices)
 
         cells = []
         values = []
-        labels = []
         for _, row in grid_df.iterrows():
             ping_start = int(row["ping_start"])
             ping_end = int(row["ping_end"])
             depth_lo = float(row.get(depth_lo_col, 0.0))
             depth_hi = float(row.get(depth_hi_col, self._n_samples))
 
-            if coords_2d is not None and coords_2d.shape[1] > 1:
-                p0 = max(0, min(ping_start, coords_2d.shape[0]))
-                p1 = max(p0, min(ping_end, coords_2d.shape[0]))
-                profile = None
-                if p1 > p0:
-                    block = coords_2d[p0:p1]
-                    counts = np.isfinite(block).sum(axis=1)
-                    if counts.max() > 0:
-                        profile = block[int(np.argmax(counts))]
-                if profile is None or not np.isfinite(profile).any():
-                    profile = fallback_profile
-                # 深度边界的 exclusive end：两侧都用 side=left，并跳过 NaN
-                sample_start = _depth_to_sample_bound(profile, depth_lo)
-                sample_end = _depth_to_sample_bound(profile, depth_hi)
+            if sample_edges is None:
+                if self._n_samples:
+                    depth_hi = min(self._n_samples, depth_hi)
+                if depth_hi <= max(0., depth_lo):
+                    continue
+                spans = [(ping_start, ping_end, max(0., depth_lo), depth_hi)]
             else:
-                # 无除数据时按米或索引直接使用（旧路径）
-                sample_start = int(depth_lo)
-                sample_end = int(depth_hi)
-
-            # 至少 1 个采样厚度，避免空单元
-            if sample_end <= sample_start:
-                sample_end = sample_start + 1
-            if self._n_samples and sample_end > self._n_samples:
-                sample_end = self._n_samples
-            if sample_start < 0:
-                sample_start = 0
-            if sample_end <= sample_start:
+                lo, hi = np.searchsorted(edges, [depth_lo, depth_hi])
+                bounds = (sample_edges if len(sample_edges) == 1
+                          else sample_edges[ping_start:ping_end])
+                if not len(bounds):
+                    continue
+                bounds = np.sort(bounds[:, [lo, hi]], axis=1)
+                # 仅合并层界相同的相邻 ping；短 ping 不借用其他 ping 的深度。
+                changes = np.flatnonzero(np.any(bounds[1:] != bounds[:-1], axis=1)) + 1
+                starts = np.r_[0, changes]
+                ends = np.r_[changes, ping_end - ping_start]
+                spans = [(ping_start + a, ping_start + b, *bounds[a])
+                         for a, b in zip(starts, ends) if bounds[a, 1] > bounds[a, 0]]
+            if not spans:
                 continue
 
             cells.append({
                 "ping_start": ping_start,
                 "ping_end": ping_end,
-                "sample_start": sample_start,
-                "sample_end": sample_end,
+                "sample_start": min(span[2] for span in spans),
+                "sample_end": max(span[3] for span in spans),
+                "spans": spans,
                 "interval": int(row.get("interval", 0)),
                 "layer": int(row.get("layer", 0)),
             })
@@ -492,8 +481,6 @@ class EchogramRenderer(QOpenGLWidget):
                 values.append(float(row[col]))
             except (TypeError, ValueError):
                 values.append(np.nan)
-            labels.append(f"{row[col]:.1f}" if col in ("mean_Sv", "mean_sv", "min_Sv", "max_Sv")
-                          else f"{row[col]:.3g}")
 
         if not cells:
             self.clear_grid_overlay()
@@ -1030,14 +1017,11 @@ class EchogramRenderer(QOpenGLWidget):
             if not np.isfinite(self._grid_values[i]):
                 continue
             glColor4f(r, g, b, alpha)
-            x0 = self._offset_x + cell["ping_start"] * self._zoom_x
-            x1 = self._offset_x + cell["ping_end"] * self._zoom_x
-            y0 = self._offset_y + cell["sample_start"] * self._zoom_y
-            y1 = self._offset_y + cell["sample_end"] * self._zoom_y
-            glVertex2f(x0, y0)
-            glVertex2f(x1, y0)
-            glVertex2f(x1, y1)
-            glVertex2f(x0, y1)
+            for x0, x1, y0, y1 in self._grid_screen_spans(cell):
+                glVertex2f(x0, y0)
+                glVertex2f(x1, y0)
+                glVertex2f(x1, y1)
+                glVertex2f(x0, y1)
         glEnd()
 
         # 浅色仪器风：深色描边，避免白底上白线不可见
@@ -1046,21 +1030,27 @@ class EchogramRenderer(QOpenGLWidget):
         glBegin(GL_LINES)
         for i in indices:
             cell = self._grid_cells[i]
-            x0 = self._offset_x + cell["ping_start"] * self._zoom_x
-            x1 = self._offset_x + cell["ping_end"] * self._zoom_x
-            y0 = self._offset_y + cell["sample_start"] * self._zoom_y
-            y1 = self._offset_y + cell["sample_end"] * self._zoom_y
-            glVertex2f(x0, y0)
-            glVertex2f(x1, y0)
-            glVertex2f(x0, y1)
-            glVertex2f(x1, y1)
-            glVertex2f(x0, y0)
-            glVertex2f(x0, y1)
-            glVertex2f(x1, y0)
-            glVertex2f(x1, y1)
+            for j, (x0, x1, y0, y1) in enumerate(self._grid_screen_spans(cell)):
+                glVertex2f(x0, y0)
+                glVertex2f(x1, y0)
+                glVertex2f(x0, y1)
+                glVertex2f(x1, y1)
+                # 只描单元外沿，不在每个 ping 之间添加竖线。
+                spans = cell["spans"]
+                if j == 0 or spans[j - 1][1] != spans[j][0]:
+                    glVertex2f(x0, y0)
+                    glVertex2f(x0, y1)
+                if j == len(spans) - 1 or spans[j][1] != spans[j + 1][0]:
+                    glVertex2f(x1, y0)
+                    glVertex2f(x1, y1)
         glEnd()
 
         return self._collect_grid_labels(indices)
+
+    def _grid_screen_spans(self, cell):
+        for p0, p1, s0, s1 in cell["spans"]:
+            yield (self._offset_x + p0 * self._zoom_x, self._offset_x + p1 * self._zoom_x,
+                   self._offset_y + s0 * self._zoom_y, self._offset_y + s1 * self._zoom_y)
 
     def _build_grid_colors_cache(self) -> None:
         """构建网格颜色缓存数组"""
@@ -1094,18 +1084,19 @@ class EchogramRenderer(QOpenGLWidget):
         labels_to_draw = []
         for i in indices:
             cell = self._grid_cells[i]
+            # 在单元中点所在的有效剖面放标签，避免跨越缺测区或相邻层。
+            center = (cell["ping_start"] + cell["ping_end"]) / 2
+            span = next((s for s in cell["spans"] if s[0] <= center < s[1]), None)
+            if span is None:
+                continue
             cell_w = (cell["ping_end"] - cell["ping_start"]) * self._zoom_x
-            cell_h = (cell["sample_end"] - cell["sample_start"]) * self._zoom_y
+            cell_h = (span[3] - span[2]) * self._zoom_y
 
             if cell_w >= min_cell_width and cell_h >= min_cell_height:
                 if not np.isfinite(self._grid_values[i]):
                     continue
-                x0 = self._offset_x + cell["ping_start"] * self._zoom_x
-                x1 = self._offset_x + cell["ping_end"] * self._zoom_x
-                y0 = self._offset_y + cell["sample_start"] * self._zoom_y
-                y1 = self._offset_y + cell["sample_end"] * self._zoom_y
-                cx = (x0 + x1) / 2
-                cy = (y0 + y1) / 2
+                cx = self._offset_x + center * self._zoom_x
+                cy = self._offset_y + (span[2] + span[3]) / 2 * self._zoom_y
                 val = self._grid_values[i]
                 labels_to_draw.append((cx, cy, val, cell_w, cell_h))
 

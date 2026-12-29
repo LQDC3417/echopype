@@ -112,3 +112,11 @@ def test_processing_sync_passes_persisted_line_colors_to_renderer():
 
     assert host.echogram.colors["upper"] == host.line_manager.get("upper").color
     assert host.echogram.colors["lower"] == host.line_manager.get("lower").color
+
+
+def test_surface_line_uses_fractional_sample_position_on_each_ping():
+    host = _Host()
+    host.line_manager.set_offset("surface", 1.5)
+    host._ds_Sv["echo_range"][1] = [0., 2., 4., 6., 8.]
+    host._sync_lines_to_renderer()
+    np.testing.assert_allclose(host.echogram.lines["surface"], [1.5, 0.75, 1.5])

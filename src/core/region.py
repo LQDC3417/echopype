@@ -80,8 +80,10 @@ def _echo_range_2d(ds_Sv: xr.Dataset, n_pings: int) -> np.ndarray:
     return _vertical_coords_2d(ds_Sv, n_pings)
 
 
-def depths_to_sample_indices(echo_range_m: np.ndarray, depths_m: np.ndarray) -> np.ndarray:
-    """逐 ping 将米深转换为 sample index；无效或越界深度返回 NaN。"""
+def depths_to_sample_indices(
+    echo_range_m: np.ndarray, depths_m: np.ndarray, *, interpolate: bool = False,
+) -> np.ndarray:
+    """逐 ping 将米深转换为 sample index；绘制时可插值，无效或越界深度返回 NaN。"""
     depths = np.asarray(depths_m, dtype=np.float64).reshape(-1)
     ranges = np.asarray(echo_range_m, dtype=np.float64)
     if ranges.ndim == 1:
@@ -98,6 +100,11 @@ def depths_to_sample_indices(echo_range_m: np.ndarray, depths_m: np.ndarray) -> 
         if depth < valid_row.min() or depth > valid_row.max():
             continue
         finite_indices = np.flatnonzero(finite)
+        if interpolate:
+            if valid_row[0] > valid_row[-1]:
+                valid_row, finite_indices = valid_row[::-1], finite_indices[::-1]
+            result[ping] = np.interp(depth, valid_row, finite_indices)
+            continue
         if valid_row[0] <= valid_row[-1]:
             pos = int(np.searchsorted(valid_row, depth))
         else:

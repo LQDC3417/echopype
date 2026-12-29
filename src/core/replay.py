@@ -5,11 +5,9 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-import numpy as np
-
 from src.core.ep_project import EpProject
 from src.core.integration import (
-    INTEGRATION_SEMANTICS_VERSION, ESUType, create_integration_grid, integrate,
+    INTEGRATION_SEMANTICS_VERSION, ESUType, create_integration_grid, grid_bottom_depth, integrate,
 )
 from src.core.lines import LineManager
 from src.core.processing import prepare_analysis_dataset
@@ -91,16 +89,11 @@ def replay_project(project_path, output_dir, progress=None):
         ds, run_config, noise_enabled, mask, line_manager, analysis_region, region_enabled,
     )
     cfg = run_config.get("integration", {})
-    maximum = None
-    if "bottom_depth" in analysis:
-        bottom = np.asarray(analysis.bottom_depth)
-        valid_bottom = bottom[np.isfinite(bottom)]
-        if valid_bottom.size:
-            maximum = float(valid_bottom.max())
     grid = create_integration_grid(
         analysis, esu_type=ESUType(cfg.get("esu_type", "pings")),
         esu_size=float(cfg.get("esu_size", 500)), layer_width=float(cfg.get("layer_width", 5)),
-        surface_depth_m=float(state.get("surface_depth", project.surface_depth)), max_depth_m=maximum,
+        surface_depth_m=float(state.get("surface_depth", project.surface_depth)),
+        max_depth_m=grid_bottom_depth(analysis),
     )
     if progress:
         progress("按保存的分析区域状态与参数重新积分")

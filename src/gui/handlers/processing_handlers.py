@@ -336,7 +336,10 @@ class ProcessingMixin:
             if not line.visible:
                 continue
             depths_m = self.line_manager.resolve_for_pings(line.id, ping_times)
-            visible_lines[line.id] = depths_to_sample_indices(echo_range, depths_m)
+            # 表线与积分层界使用相同的小数采样位置。
+            visible_lines[line.id] = depths_to_sample_indices(
+                echo_range, depths_m, interpolate=line.id == self.line_manager.SURFACE_ID,
+            )
             visible_colors[line.id] = line.color
         try:
             self.echogram.set_lines(visible_lines, colors=visible_colors)

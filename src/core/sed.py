@@ -120,13 +120,13 @@ def _detect_ping_candidates(
             peak_idx = start + peak_rel
             peak_ts = float(seg[peak_rel])
 
-            # 在 PLDL 电平处测量脉冲长度（从峰值向两边扩展）
+            # 阈值段仅用于找峰，PLDL 窗口可越过段边界，与相邻峰的窗口重叠。
             level = peak_ts - pldl_db
             left = peak_idx
-            while left > start and ts_ping[left - 1] >= level:
+            while left > 0 and np.isfinite(ts_ping[left - 1]) and ts_ping[left - 1] >= level:
                 left -= 1
             right = peak_idx
-            while right < end and ts_ping[right + 1] >= level:
+            while right < n - 1 and np.isfinite(ts_ping[right + 1]) and ts_ping[right + 1] >= level:
                 right += 1
             pulse_len = right - left + 1
             norm_pulse = pulse_len / pulse_len_samples
@@ -433,7 +433,7 @@ def aggregate_targets_to_grid(
     pd.DataFrame
         每行一个网格单元（含无目标单元，TS 统计为 NaN）
     """
-    from src.core.integration import ESUType, _extract_gps, create_integration_grid
+    from src.core.integration import ESUType, _extract_gps, create_integration_grid, grid_bottom_depth
 
     integ_cfg = config.get("integration", {})
     esu_type = ESUType(integ_cfg.get("esu_type", "pings"))
@@ -445,12 +445,16 @@ def aggregate_targets_to_grid(
         esu_type=esu_type,
         esu_size=esu_size,
         layer_width=layer_width,
+        surface_depth_m=float(config.get("surface_line", {}).get("depth_m", 0.0)),
+        max_depth_m=grid_bottom_depth(ds_Sv),
     )
 
     # 目标 → 网格单元映射
     interval_idx = np.searchsorted(grid.ping_end, targets_df["ping_idx"].values, side="right")
     target_depth = targets_df.get("depth_m", targets_df["range_m"]).values
     layer_idx = np.searchsorted(grid.depth_end, target_depth, side="right")
+    # 与 integrate 一致：内部边界归下一层，最深边界归最后一层。
+    layer_idx[target_depth == grid.depth_end[-1]] = grid.n_layers - 1
 
     # 越界目标剔除（ping 超出最后 interval、深度超出最后 layer）
     valid = (

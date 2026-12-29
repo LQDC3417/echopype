@@ -98,6 +98,15 @@ class AnalysisMixin:
         # 从 UI 同步配置
         rs_cfg = self.property_panel.processing.get_real_sed_config()
         self._config.setdefault("single_target_real", {}).update(rs_cfg)
+        # 两种 SED worker 共用当前表线与积分参数快照，避免沿用上次积分的网格。
+        sed_config = {
+            **self._config,
+            "surface_line": {**self._config.get("surface_line", {}), "depth_m": self._surface_depth_m},
+            "integration": {
+                **self._config.get("integration", {}),
+                **self.property_panel.processing.get_integration_config(),
+            },
+        }
         try:
             upper_depth_m, lower_depth_m = self._get_sed_region_boundaries()
         except Exception as exc:
@@ -108,7 +117,7 @@ class AnalysisMixin:
             worker = MultiFileRealSedWorker(
                 raw_files,
                 self._ds_Sv,
-                self._config,
+                sed_config,
                 upper_depth_m=upper_depth_m,
                 lower_depth_m=lower_depth_m,
                 channel_id=self._current_channel,
@@ -117,7 +126,7 @@ class AnalysisMixin:
             worker = RealSedWorker(
                 self._echodata,
                 self._ds_Sv,
-                self._config,
+                sed_config,
                 upper_depth_m=upper_depth_m,
                 lower_depth_m=lower_depth_m,
                 channel_id=self._current_channel,

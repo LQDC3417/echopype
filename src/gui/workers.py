@@ -743,14 +743,20 @@ class IntegrationWorker(QThread):
     progress_percent = Signal(int)
 
     def __init__(
-        self, ds_Sv, config, surface_depth_m=0.0, max_depth_m=None,
+        self, ds_Sv, config, surface_depth_m=None, max_depth_m=None,
         noise_enabled=None, manual_mask=None, line_manager=None,
         analysis_region=None, region_enabled=False, channel_id="", raw_paths=(),
     ):
         super().__init__()
         self.ds_Sv = ds_Sv
         self.config = deepcopy(config)
-        self.surface_depth_m = surface_depth_m
+        if surface_depth_m is None:
+            surface_depth_m = config.get("surface_line", {}).get("depth_m", 0.0)
+            if line_manager is not None:
+                surface = line_manager.get(line_manager.SURFACE_ID)
+                if surface.kind == "derived" and surface.reference_id == line_manager.ZERO_ID:
+                    surface_depth_m = surface.offset_m
+        self.surface_depth_m = float(surface_depth_m)
         self.max_depth_m = max_depth_m
         self.noise_enabled = noise_enabled
         self.manual_mask = None if manual_mask is None else manual_mask.copy()
@@ -768,6 +774,7 @@ class IntegrationWorker(QThread):
             from src.core.integration import (
                 ESUType,
                 create_integration_grid,
+                grid_bottom_depth,
                 integrate,
             )
 
@@ -790,11 +797,8 @@ class IntegrationWorker(QThread):
                 )
             self.analysis_dataset = integration_ds
             max_depth_m = self.max_depth_m
-            if max_depth_m is None and "bottom_depth" in integration_ds:
-                bottom = np.asarray(integration_ds["bottom_depth"].values)
-                valid = bottom[np.isfinite(bottom) & (bottom > 0)]
-                if valid.size:
-                    max_depth_m = float(valid.max())
+            if max_depth_m is None:
+                max_depth_m = grid_bottom_depth(integration_ds)
             grid = create_integration_grid(
                 integration_ds,
                 esu_type=esu_type,
