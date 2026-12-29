@@ -13,9 +13,13 @@
 from pathlib import Path
 
 import yaml
-from PySide6.QtCore import QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QSettings, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
+    QColorDialog,
+    QDialog,
+    QDialogButtonBox,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -23,6 +27,9 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -1293,6 +1300,48 @@ class AccordionSection(QWidget):
         self.header.style().polish(self.header)
 
 
+class OffsetLineDialog(QDialog):
+    def __init__(self, lines, active_id, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(T("line_create_offset"))
+        form = QFormLayout(self)
+        self.base = QComboBox()
+        for line in lines:
+            self.base.addItem(line.name, line.id)
+        index = self.base.findData(active_id)
+        self.base.setCurrentIndex(index if index >= 0 else max(0, self.base.findData("bottom")))
+        form.addRow(T("line_base"), self.base)
+        self.name = QLineEdit()
+        form.addRow(T("line_name"), self.name)
+        self.offset = QDoubleSpinBox()
+        self.offset.setRange(-10000, 10000)
+        self.offset.setValue(-0.5)
+        form.addRow(T("line_distance"), self.offset)
+        self.color = QPushButton()
+        self.color.clicked.connect(self._choose_color)
+        self._set_color(QColor("#F59E0B"))
+        form.addRow(T("line_color"), self.color)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _choose_color(self):
+        color = QColorDialog.getColor(QColor(self.color.text()), self)
+        if color.isValid():
+            self._set_color(color)
+
+    def _set_color(self, color):
+        self.color.setText(color.name())
+        self.color.setIcon(_line_swatch(color))
+
+
+def _line_swatch(color):
+    swatch = QPixmap(14, 14)
+    swatch.fill(QColor(color))
+    return QIcon(swatch)
+
+
 class PropertyPanel(QWidget):
     """右侧属性面板 — ESP3 任务页：Processing / Echo Int. / Lines / Display / Results"""
 
@@ -1415,6 +1464,7 @@ class PropertyPanel(QWidget):
         lines_layout = QVBoxLayout(lines_page)
         lines_layout.setContentsMargins(8, 8, 8, 8)
         lines_layout.setSpacing(8)
+        lines_layout.addWidget(self._make_line_panel())
         lines_layout.addWidget(self._take_processing_widget(self.processing.bottom_group))
         lines_layout.addWidget(self._make_annotation_panel())
         lines_layout.addStretch()
@@ -1499,6 +1549,55 @@ class PropertyPanel(QWidget):
         button.clicked.connect(self.export_clicked)
         layout.addWidget(button)
         return panel
+
+    def _make_line_panel(self):
+        section = CollapsibleSection(T("line_manage"))
+        self.line_list = QListWidget()
+        self.line_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.line_list.setTextElideMode(Qt.ElideRight)
+        self.line_list.setAccessibleName(T("line_manage"))
+        section.body_layout.addWidget(self.line_list)
+        self.line_buttons = {}
+        for keys in (("new", "offset", "rename"), ("color", "delete", "export"),
+                     ("local",), ("fill", "erase")):
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            for key in keys:
+                label = T("line_" + key)
+                button = QPushButton(T("line_csv") if key == "export" else label)
+                button.setToolTip(label)
+                button.setStyleSheet("padding: 4px 5px;")
+                self.line_buttons[key] = button
+                row.addWidget(button)
+            section.body_layout.addLayout(row)
+        self.line_list.currentItemChanged.connect(self._update_line_buttons)
+        self._update_line_buttons(None)
+        return section
+
+    def _update_line_buttons(self, item):
+        target = item.data(Qt.UserRole) if item else None
+        self.line_buttons["delete"].setEnabled(target not in (None, "surface", "zero"))
+        self.line_buttons["rename"].setEnabled(target not in (None, "zero"))
+        self.line_buttons["color"].setEnabled(target is not None)
+        self.line_buttons["erase"].setEnabled(
+            target not in (None, "zero") and item.checkState() == Qt.Checked
+        )
+
+    def set_lines(self, lines, active_id):
+        with QSignalBlocker(self.line_list):
+            self.line_list.clear()
+            for line in lines:
+                hint = (f"{lines.get(line.reference_id).name} {line.offset_m:+g} m"
+                        if line.kind == "derived" else T("line_" + line.kind))
+                item = QListWidgetItem(_line_swatch(line.color), f"{line.name}   ·   {hint}")
+                item.setToolTip(item.text())
+                item.setData(Qt.UserRole, line.id)
+                item.setCheckState(Qt.Checked if line.visible else Qt.Unchecked)
+                self.line_list.addItem(item)
+                if line.id == active_id:
+                    self.line_list.setCurrentItem(item)
+            self.line_list.setFixedHeight(4 * self.line_list.sizeHintForRow(0) + 6)
+        self._update_line_buttons(self.line_list.currentItem())
 
     def _make_annotation_panel(self) -> QWidget:
         panel = QWidget()

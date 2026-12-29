@@ -301,6 +301,7 @@ class FileMixin:
         sv = squeeze_sv(self._ds_Sv[variable].values)
         self._update_variable_list(self._ds_Sv, squeeze_sv(self._ds_Sv["Sv"].values))
         if old_channel != channel_id or force_restore:
+            self._selected_ping_range = None
             self.echogram.clear_grid_overlay()
             self.echogram.clear_single_targets()
             if hasattr(self.echogram, "clear_line_history"):
@@ -315,13 +316,6 @@ class FileMixin:
         self.echogram.set_analysis_region_enabled(self._analysis_region_enabled)
         self._apply_analysis_region_to_ds()
         self._sync_lines_to_renderer()
-        self.echo_toolbar.set_editable_lines(self.line_manager.editable_lines())
-        if hasattr(self.echo_toolbar, "line_combo"):
-            combo = self.echo_toolbar.line_combo
-            combo.blockSignals(True)
-            idx = combo.findData(self._active_line_id)
-            combo.setCurrentIndex(max(idx, 0))
-            combo.blockSignals(False)
         if switching_state and hasattr(self.echogram, "set_line_history"):
             self.echogram.set_line_history(target_undo, target_redo)
         self._refresh_workbench()
@@ -340,6 +334,7 @@ class FileMixin:
         self._channel_corrected = {}
         self._ds_Sv_all = None
         self._cursor_coords = None
+        self._selected_ping_range = None
         self._ds_Sv = None
         self._current_channel = ""
         self._noise_enabled = False
@@ -397,7 +392,9 @@ class FileMixin:
             self.echogram.set_colormap(default_cmap, -90.0, -30.0)
         if hasattr(self, "_apply_display_settings"):
             self._apply_display_settings(default_cmap, -90.0, -30.0)
-        if hasattr(self, "echo_toolbar"):
+        if hasattr(self, "_refresh_line_toolbar"):
+            self._refresh_line_toolbar()
+        elif hasattr(self, "echo_toolbar"):
             self.echo_toolbar.set_editable_lines(self.line_manager.editable_lines())
 
     def _restore_project_results(self, proj: EpProject) -> None:
@@ -498,7 +495,9 @@ class FileMixin:
                 )
             if hasattr(self, "_apply_display_settings"):
                 self._apply_display_settings(**self.display_settings)
-        if hasattr(self, "echo_toolbar"):
+        if hasattr(self, "_refresh_line_toolbar"):
+            self._refresh_line_toolbar()
+        elif hasattr(self, "echo_toolbar"):
             self.echo_toolbar.set_editable_lines(self.line_manager.editable_lines())
 
     """文件操作：EP 项目新建/打开/保存、配置、变量列表"""
@@ -822,6 +821,7 @@ class FileMixin:
     def _apply_sv_to_display(self, ds_Sv, sv):
         """将 Sv 数据应用到显示：优化内存 + 更新渲染器"""
         from src.core.utils import log_memory_usage, optimize_array_dtype
+        self._selected_ping_range = None
         self._ds_Sv_all = ds_Sv
         channel_ids = [_channel_id(value) for value in ds_Sv["channel"].values] if "channel" in ds_Sv.dims else []
         if channel_ids:

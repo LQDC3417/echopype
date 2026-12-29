@@ -54,8 +54,6 @@ class InteractionMixin:
             self._act_sed.setChecked(True)
 
     def _sync_sed_lines(self):
-        if self.sed_plot_card.isHidden():
-            return
         sv = self.echogram
         lines = sv.get_lines()
         if not sv._overlay_visibility["bottom"]:
@@ -194,6 +192,7 @@ class InteractionMixin:
         if px2 <= px1 or py2 <= py1:
             return
 
+        self._selected_ping_range = (px1, px2 - 1)
         region_data = sv[px1:px2, py1:py2]
         valid = region_data[np.isfinite(region_data)]
         if len(valid) == 0:
@@ -271,90 +270,32 @@ class InteractionMixin:
         self.statusbar.set_status(T("redo"))
 
     def _undo(self):
-        had_stack = bool(self._undo_stack)
-        echogram = getattr(self, "echogram", None)
-        while self._undo_stack:
-            action_type, data = self._undo_stack.pop()
-            if action_type == "noise_mask":
-                current = (
-                    self._noise_mask_manual.copy()
-                    if self._noise_mask_manual is not None
-                    else None
-                )
-                self._redo_stack.append(("noise_mask", current))
-                InteractionMixin._restore_noise_mask(self, data)
-                self.statusbar.set_status(T("undo"))
-                return
-            if isinstance(action_type, str) and action_type.startswith("line:"):
-                line_id = action_type.split(":", 1)[1]
-                current = (
-                    echogram.get_lines().get(line_id)
-                    if echogram is not None and hasattr(echogram, "get_lines")
-                    else None
-                )
-                if echogram is not None and hasattr(echogram, "_undo_line"):
-                    if echogram._undo_line(line_id=line_id, _notify=False):
-                        self._redo_stack.append(
-                            (action_type, current.copy() if current is not None else None)
-                        )
-                        self.statusbar.set_status(T("undo"))
-                        return
-        if not had_stack and echogram is not None and hasattr(echogram, "_undo_line"):
-            active_id = getattr(echogram, "_active_line_id", None)
-            current = (
-                echogram.get_lines().get(active_id)
-                if active_id is not None and hasattr(echogram, "get_lines")
-                else None
-            )
-            if echogram._undo_line(_notify=False):
-                if active_id is not None:
-                    self._redo_stack.append(
-                        (f"line:{active_id}", current.copy() if current is not None else None)
-                    )
-                self.statusbar.set_status(T("undo"))
+        InteractionMixin._restore_edit(self, redo=False)
 
     def _redo(self):
-        had_stack = bool(self._redo_stack)
-        echogram = getattr(self, "echogram", None)
-        while self._redo_stack:
-            action_type, data = self._redo_stack.pop()
-            if action_type == "noise_mask":
-                current = (
-                    self._noise_mask_manual.copy()
-                    if self._noise_mask_manual is not None
-                    else None
-                )
-                self._undo_stack.append(("noise_mask", current))
+        InteractionMixin._restore_edit(self, redo=True)
+
+    def _restore_edit(self, *, redo):
+        stack = self._redo_stack if redo else self._undo_stack
+        other = self._undo_stack if redo else self._redo_stack
+        restore = getattr(getattr(self, "echogram", None), "_redo_line" if redo else "_undo_line", None)
+        if not stack and restore:
+            restore()
+            return
+        while stack:
+            action, data = stack[-1]
+            if action == "noise_mask":
+                stack.pop()
+                current = self._noise_mask_manual
+                other.append((action, current.copy() if current is not None else None))
                 InteractionMixin._restore_noise_mask(self, data)
-                self.statusbar.set_status(T("redo"))
+                self.statusbar.set_status(T("redo" if redo else "undo"))
                 return
-            if isinstance(action_type, str) and action_type.startswith("line:"):
-                line_id = action_type.split(":", 1)[1]
-                current = (
-                    echogram.get_lines().get(line_id)
-                    if echogram is not None and hasattr(echogram, "get_lines")
-                    else None
-                )
-                if echogram is not None and hasattr(echogram, "_redo_line"):
-                    if echogram._redo_line(line_id=line_id, _notify=False):
-                        self._undo_stack.append(
-                            (action_type, current.copy() if current is not None else None)
-                        )
-                        self.statusbar.set_status(T("redo"))
-                        return
-        if not had_stack and echogram is not None and hasattr(echogram, "_redo_line"):
-            active_id = getattr(echogram, "_active_line_id", None)
-            current = (
-                echogram.get_lines().get(active_id)
-                if active_id is not None and hasattr(echogram, "get_lines")
-                else None
-            )
-            if echogram._redo_line(_notify=False):
-                if active_id is not None:
-                    self._undo_stack.append(
-                        (f"line:{active_id}", current.copy() if current is not None else None)
-                    )
-                self.statusbar.set_status(T("redo"))
+            if isinstance(action, str) and action.startswith("line:") and restore:
+                # 与右键、快捷键共用渲染器信号，由回调移动历史记录，避免重复入栈。
+                if restore(line_id=action.split(":", 1)[1]):
+                    return
+            stack.pop()
 
     # ═══════════════════════════════════════════════════════
     # 视图
@@ -387,6 +328,25 @@ class InteractionMixin:
     # ═══════════════════════════════════════════════════════
     # 导出
     # ═══════════════════════════════════════════════════════
+
+    def _export_bottom_csv(self):
+        from src.core.export import export_bottom_csv
+
+        if self._ds_Sv is None or not any(line.id == "bottom" for line in self.line_manager):
+            self.statusbar.set_status(T("line_no_bottom"))
+            return
+        path, _ = QFileDialog.getSaveFileName(self, T("line_export"), "bottom.csv", "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            times = self._ds_Sv["ping_time"].values
+            depths = self.line_manager.resolve_for_pings("bottom", times)
+            export_bottom_csv(self._ds_Sv, depths, path)
+        except Exception as exc:
+            self.statusbar.set_status(T("stats_export_failed"))
+            QMessageBox.critical(self, T("stats_export_failed"), T("msg_export_failed", errors=exc))
+            return
+        self.statusbar.set_status(T("line_exported", path=path))
 
     def _export(self):
         dlg = ExportDialog(self)

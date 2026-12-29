@@ -28,6 +28,29 @@ from src.core.processing import (
 logger = logging.getLogger(__name__)
 
 
+def guard_line_result(host, finished):
+    """绑定任务启动时的通道和线版本，切回同名通道时也要识别模型替换。"""
+    manager = getattr(host, "line_manager", None)
+    revision = getattr(manager, "revision", None)
+    if revision is None:
+        return finished
+    channel = getattr(host, "_current_channel", None)
+
+    def accept(result):
+        if (
+            getattr(host, "_current_channel", None) != channel
+            or host.line_manager is not manager
+            or manager.revision != revision
+        ):
+            host._run_all_chain = False
+            host.statusbar.hide_progress()
+            host._report_step_result(T("line_stale"))
+            return
+        finished(result)
+
+    return accept
+
+
 @dataclass(frozen=True)
 class FileFailure:
     """单个 raw 文件失败信息。"""

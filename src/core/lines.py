@@ -142,8 +142,8 @@ class LineManager:
         self._touch()
 
     def delete_line(self, line_id: str, *, protected_ids: set[str] | None = None) -> None:
-        if line_id == self.ZERO_ID:
-            raise ValueError("Zero line is protected")
+        if line_id in (self.ZERO_ID, self.SURFACE_ID):
+            raise ValueError("Default line is protected")
         if line_id in (protected_ids or set()):
             raise ValueError("Line is protected by the active analysis region")
         if any(line.reference_id == line_id for line in self):
@@ -170,6 +170,10 @@ class LineManager:
         if line.kind == "zero":
             raise ValueError("Zero line is protected")
         line.offset_m = float(offset_m)
+        self._touch()
+
+    def set_color(self, line_id: str, color: str) -> None:
+        self.get(line_id).color = color
         self._touch()
 
     def set_visible(self, line_id: str, visible: bool) -> None:
@@ -235,6 +239,8 @@ class LineManager:
         if source_times is None:
             out[: min(len(out), len(values))] = values[: len(out)]
             return out
+        if np.array_equal(source_times, target_times):
+            return values.copy()
         positions = {value: index for index, value in enumerate(source_times.tolist())}
         for index, value in enumerate(target_times.tolist()):
             source_index = positions.get(value)

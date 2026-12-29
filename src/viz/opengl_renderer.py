@@ -138,7 +138,9 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         self._bottom_line = None  # (n_pings,) sample indices
         self._surface_line = None  # float — 表线深度(in sample index units)
         self._named_lines: dict[str, np.ndarray] = {}
+        self._hidden_line_ids = set()
         self._named_line_colors: dict[str, str] = {}
+        self.line_actions = []
         self._active_line_id = "bottom"
         self._school_mask = None
         self._target_vertices = None
@@ -275,8 +277,10 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         lines: dict[str, np.ndarray],
         *,
         colors: dict[str, str] | None = None,
+        hidden_ids=(),
     ) -> None:
-        """设置所有可见线段；保留 surface/bottom 旧接口的同步行为。"""
+        """隐藏线仍保留数据，避免切换可见性时丢失撤销栈。"""
+        self._hidden_line_ids = set(hidden_ids)
         self._named_lines = {key: np.asarray(value, dtype=np.float32).copy() for key, value in lines.items()}
         self._named_line_colors = {
             key: str(value)
@@ -363,7 +367,8 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
                     target[line_id] = valid[-self._max_undo_steps:]
 
     def get_lines(self) -> dict[str, np.ndarray]:
-        return {key: value.copy() for key, value in self._named_lines.items()}
+        return {key: value.copy() for key, value in self._named_lines.items()
+                if key not in self._hidden_line_ids}
 
     def set_active_line(self, line_id: str) -> None:
         """选择绘制目标；选择本身不会修改线段。"""
@@ -835,6 +840,8 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
     def _draw_named_lines(self) -> None:
         """绘制当前可见命名线；颜色按稳定插入顺序分配。"""
         for index, (line_id, values) in enumerate(self._named_lines.items()):
+            if line_id in self._hidden_line_ids:
+                continue
             if line_id == "bottom" and not self._overlay_visibility["bottom"]:
                 continue
             color = self._hex_color_to_rgba(self._named_line_colors.get(line_id))
@@ -1178,7 +1185,8 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
                 self._select_start = (sx, sy)
                 self._select_end = (sx, sy)
 
-            elif self._mouse_mode == MouseMode.DRAW_BOTTOM:
+            elif (self._mouse_mode == MouseMode.DRAW_BOTTOM
+                  and self._active_line_id not in self._hidden_line_ids):
                 # 开始自由手绘
                 self._bottom_drawing = True
                 self._bottom_editing = True
@@ -1356,6 +1364,8 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         if self._bottom_line is not None:
             menu.addAction(icon("save"), "更新底线", lambda: self.update_bottom_requested.emit())
 
+        menu.addActions(self.line_actions)
+
         # ── 底线绘制模式菜单 ──
         if self._mouse_mode == MouseMode.DRAW_BOTTOM:
             menu.addSeparator()
@@ -1371,17 +1381,18 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
 
     # ── 底线编辑 ──────────────────────────────────────────────
 
-    def _save_line_undo(self) -> None:
-        line = self._named_lines.get(self._active_line_id)
+    def _save_line_undo(self, line_id=None) -> None:
+        line_id = line_id or self._active_line_id
+        line = self._named_lines.get(line_id)
         if line is None:
             return
         snapshot = np.asarray(line, dtype=np.float32).copy()
-        undo = self._line_undo_stacks.setdefault(self._active_line_id, [])
+        undo = self._line_undo_stacks.setdefault(line_id, [])
         undo.append(snapshot)
         if len(undo) > self._max_undo_steps:
             undo.pop(0)
-        self._line_redo_stacks.setdefault(self._active_line_id, []).clear()
-        self.line_undo_recorded.emit(self._active_line_id, snapshot.copy())
+        self._line_redo_stacks.setdefault(line_id, []).clear()
+        self.line_undo_recorded.emit(line_id, snapshot.copy())
 
     def _undo_line(self, *, line_id: str | None = None, _notify: bool = True) -> bool:
         target_id = self._active_line_id if line_id is None else str(line_id)
@@ -1511,71 +1522,28 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         return smoothed
 
     def _apply_drawn_segment(self):
-        """????????????????"""
-        if not self._bottom_draw_points:
-            self._pending_stroke_undo = False
-            return
-
-        # ???????????????
+        """按 ping 插值一次笔划，重复的落点以最后一次为准。"""
         points = self._smooth_draw_points(self._bottom_draw_points, window_size=5)
-
+        pending = self._pending_stroke_undo
+        self._pending_stroke_undo = False
         if len(points) < 2:
             self._bottom_draw_points.clear()
-            self._pending_stroke_undo = False
             return
 
-        # ??????? Ping ??
-        pings = [p[0] for p in points]
-        ping_min = max(0, round(min(pings)))
-        ping_max = min(self._n_pings - 1, round(max(pings)))
-
-        if ping_min > ping_max:
-            self._bottom_draw_points.clear()
-            self._pending_stroke_undo = False
+        xp, samples = zip(*sorted(dict(points).items()))
+        self._bottom_draw_points.clear()
+        start, stop = max(0, round(xp[0])), min(self._n_pings, round(xp[-1]) + 1)
+        if start >= stop:
             return
 
-        if self._pending_stroke_undo:
-            self._pending_stroke_undo = False
-            self._save_line_undo()
-
-        # ????????????
         active_values = self._named_lines.get(self._active_line_id)
         if active_values is None or len(active_values) != self._n_pings:
             active_values = np.full(self._n_pings, np.nan, dtype=np.float32)
             self._set_active_line_values(active_values)
-
-        # ????? ping ??
-        sorted_points = sorted(points, key=lambda p: p[0])
-
-        # ????????????????
-        for ping_idx in range(ping_min, ping_max + 1):
-            # ?? ping_idx ????????????
-            left = None
-            right = None
-            for i, (p, s) in enumerate(sorted_points):
-                if p <= ping_idx:
-                    left = (p, s, i)
-                if p >= ping_idx and right is None:
-                    right = (p, s, i)
-
-            if left is not None and right is not None:
-                if left[2] == right[2]:
-                    # ????
-                    active_values[ping_idx] = left[1]
-                else:
-                    # ????
-                    t = (ping_idx - left[0]) / max(1e-6, right[0] - left[0])
-                    active_values[ping_idx] = left[1] + t * (right[1] - left[1])
-            elif left is not None:
-                active_values[ping_idx] = left[1]
-            elif right is not None:
-                active_values[ping_idx] = right[1]
-
-        # ?????
-        self._bottom_draw_points.clear()
+        if pending:
+            self._save_line_undo()
+        active_values[start:stop] = np.interp(np.arange(start, stop), xp, samples)
         self._bottom_editing = False
-
-        # ??????
         self._set_active_line_values(active_values)
         self._emit_active_line_edited()
         self.update()

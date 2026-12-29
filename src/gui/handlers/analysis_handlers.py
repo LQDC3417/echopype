@@ -8,6 +8,7 @@ from src.gui.multifreq_dialog import MultifreqDialog
 from PySide6.QtWidgets import QMessageBox
 
 from src.gui.workers import (
+    guard_line_result,
     MultiFileRealSedWorker,
     MultifreqAnalysisWorker,
     QualityCheckWorker,
@@ -132,7 +133,7 @@ class AnalysisMixin:
                 channel_id=self._current_channel,
             )
         worker.progress.connect(self.statusbar.set_status)
-        if not self._start_worker(worker, self._on_real_sed_done):
+        if not self._start_worker(worker, guard_line_result(self, self._on_real_sed_done)):
             return
         self._mark_results_stale("real_sed")
 

@@ -3,9 +3,10 @@
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QKeySequence
+from PySide6.QtCore import QObject, QSettings, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence
 from PySide6.QtWidgets import (
+    QColorDialog,
     QDockWidget,
     QApplication,
     QInputDialog,
@@ -21,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from src.gui.i18n import T, set_language
 from src.gui.navigation_bar import EchogramNavBar
-from src.gui.property_panel import PropertyPanel
+from src.gui.property_panel import OffsetLineDialog, PropertyPanel
 from src.gui.region_panel import RegionBrowserWidget
 from src.gui.stats_dialog import StatsDialog
 from src.gui.status_bar import MainStatusBar
@@ -91,6 +92,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self._ds_Sv_all = None        # 全通道原始数据唯一所有者
         self._ds_Sv_analysis = None   # 分析区域裁剪后的 Sv（表线~底线）
         self._noise_mask_manual = None
+        self._selected_ping_range = None
         self._bottom_line = None
         self._bottom_manually_edited = False  # 底线是否被手动编辑过
         self._surface_depth_m = 2.0  # 表线深度（米）
@@ -471,17 +473,87 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         return a
 
     def _refresh_line_toolbar(self):
-        if hasattr(self, "echo_toolbar"):
-            self.echo_toolbar.set_editable_lines(self.line_manager.editable_lines())
+        editable = self.line_manager.editable_lines()
+        self.echo_toolbar.set_editable_lines(editable)
+        combo = self.echo_toolbar.line_combo
+        if combo.findData(self._active_line_id) < 0:
+            self._active_line_id = combo.currentData() or "bottom"
+        with QSignalBlocker(combo):
+            combo.setCurrentIndex(combo.findData(self._active_line_id))
+        self.property_panel.set_lines(self.line_manager, self._active_line_id)
 
     def _select_active_line(self, line_id: str):
-        if line_id:
-            self._active_line_id = line_id
-            if hasattr(self, "echogram"):
-                self.echogram.set_active_line(line_id)
+        if not line_id:
+            return
+        self._active_line_id = line_id
+        self.echogram.set_active_line(line_id)
+        combo = self.echo_toolbar.line_combo
+        with QSignalBlocker(combo):
+            combo.setCurrentIndex(combo.findData(line_id))
+        listing = self.property_panel.line_list
+        for row in range(listing.count()):
+            if listing.item(row).data(Qt.UserRole) == line_id:
+                listing.setCurrentRow(row)
+                break
+        else:
+            listing.setCurrentRow(-1)
+
+    def _line_selected(self, item):
+        if item and item.checkState() == Qt.Checked and item.data(Qt.UserRole) != "zero":
+            self._select_active_line(item.data(Qt.UserRole))
+
+    def _line_visibility_changed(self, item):
+        line_id = item.data(Qt.UserRole)
+        self.line_manager.set_visible(line_id, item.checkState() == Qt.Checked)
+        self._sync_lines_to_renderer()
+        self._save_file_state()
+
+    def _manage_line(self, action):
+        item = self.property_panel.line_list.currentItem()
+        if not item:
+            return
+        line_id = item.data(Qt.UserRole)
+        line = self.line_manager.get(line_id)
+        try:
+            if action == "rename":
+                name, ok = QInputDialog.getText(self, T("line_rename"), T("line_name"), text=line.name)
+                if not ok:
+                    return
+                self.line_manager.rename_line(line_id, name)
+            elif action == "color":
+                color = QColorDialog.getColor(QColor(line.color), self)
+                if not color.isValid():
+                    return
+                self.line_manager.set_color(line_id, color.name())
+            elif action == "delete":
+                region = self.analysis_region
+                protected = {region.upper_line_id, region.lower_line_id} if region else set()
+                self.line_manager.delete_line(line_id, protected_ids=protected)
+                if line_id == "bottom":
+                    self._bottom_line = None
+                    self._bottom_manually_edited = False
+                    self._invalidate_analysis_region_cache()
+                for stack in (self._undo_stack, self._redo_stack):
+                    stack[:] = [entry for entry in stack if entry[0] != f"line:{line_id}"]
+        except ValueError as exc:
+            QMessageBox.warning(self, T("line_manage"), str(exc))
+            return
+        self._sync_lines_to_renderer()
+        self._save_file_state()
+
+    def _create_offset_line(self):
+        dialog = OffsetLineDialog(self.line_manager, self._active_line_id, self)
+        if dialog.exec():
+            self._add_line(dialog.name.text(), dialog.base.currentData(),
+                           dialog.offset.value(), dialog.color.text())
+
+    def _new_line(self):
+        name, ok = QInputDialog.getText(self, T("line_new"), T("line_name"))
+        if ok:
+            self._add_line(name, "zero", 0.0)
 
     def _start_draw_active_line(self):
-        if self._active_line_id == LineManager.ZERO_ID:
+        if self.echo_toolbar.line_combo.currentIndex() < 0:
             return
         self.echo_toolbar.mode_combo.setCurrentIndex(MouseMode.DRAW_LINE.value)
         self._current_mode = MouseMode.DRAW_LINE
@@ -503,6 +575,9 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         if not accepted:
             return
         reference = next(line for line in references if line.name == reference_name)
+        self._add_line(name, reference.id, offset)
+
+    def _add_line(self, name, reference_id, offset, color=None):
         existing_ids = {line.id for line in self.line_manager}
         suffix = len(existing_ids)
         line_id = f"line_{suffix}"
@@ -510,13 +585,15 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
             suffix += 1
             line_id = f"line_{suffix}"
         try:
-            self.line_manager.add_line(line_id, name, reference_id=reference.id, offset_m=offset)
+            self.line_manager.add_line(
+                line_id, name, reference_id=reference_id, offset_m=offset, color=color
+            )
         except ValueError as exc:
-            QMessageBox.warning(self, "线段设置", str(exc))
+            QMessageBox.warning(self, T("line_manage"), str(exc))
             return
+        self._active_line_id = line_id
         self._sync_lines_to_renderer()
         self._save_file_state()
-        self._refresh_line_toolbar()
 
     def _show_display_settings(self):
         from src.gui.display_settings_dialog import DisplaySettingsDialog
@@ -812,6 +889,25 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.echogram.real_sed_requested.connect(lambda: self._show_processing_dialog("sed"))
         self.echogram.re_detect_bottom.connect(self._detect_bottom)
         self.echogram.update_bottom_requested.connect(self._on_update_bottom)
+        panel = self.property_panel
+        panel.line_list.currentItemChanged.connect(self._line_selected)
+        panel.line_list.itemChanged.connect(self._line_visibility_changed)
+        panel.line_buttons["new"].clicked.connect(self._new_line)
+        for key in ("rename", "color", "delete"):
+            panel.line_buttons[key].clicked.connect(lambda checked=False, k=key: self._manage_line(k))
+        for key, callback in (
+            ("local", self._redetect_local_bottom),
+            ("fill", self._edit_line_segment),
+            ("erase", lambda: self._edit_line_segment(erase=True)),
+            ("offset", self._create_offset_line),
+            ("export", self._export_bottom_csv),
+        ):
+            button = panel.line_buttons[key]
+            button.clicked.connect(callback)
+            label = T("line_create_offset") if key == "offset" else button.text()
+            if key == "export":
+                label = T("line_export") + "..."
+            self.echogram.line_actions.append(self._act(label, button.click))
 
         # 属性面板（处理参数）
         # 参数控件仅作为内部配置来源，修改控件本身不再自动启动 Worker。

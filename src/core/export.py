@@ -35,6 +35,22 @@ def _atomic_file_target(output_path: Path):
         raise
 
 
+def export_bottom_csv(ds_Sv: xr.Dataset, depths_m, output_path: str | Path) -> Path:
+    """逐 ping 导出底线，保留无效点及其时间。"""
+    from src.core.region import _echo_range_2d, depths_to_sample_indices
+
+    times = ds_Sv["ping_time"].values
+    samples = depths_to_sample_indices(_echo_range_2d(ds_Sv, len(times)), depths_m, interpolate=True)
+    frame = pd.DataFrame({
+        "ping_idx": range(len(times)), "ping_time": times,
+        "depth_m": depths_m, "sample_idx": samples,
+    })
+    output_path = Path(output_path)
+    with _atomic_file_target(output_path) as tmp_path:
+        frame.to_csv(tmp_path, index=False, na_rep="NaN", encoding="utf-8")
+    return output_path
+
+
 def export_to_netcdf(ds_Sv: xr.Dataset, output_path: str | Path) -> Path:
     """将 Sv 数据集导出为 netCDF 文件。
 
