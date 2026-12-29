@@ -35,8 +35,8 @@ class DisplayPopover(QWidget):
         # 昼光版默认色标为 viridis，jet 保留在列表中
         self.cmap_combo.addItems(["viridis", "jet", "inferno", "gray"])
         layout.addWidget(self.cmap_combo)
-        self.slider_vmin, self.lbl_vmin = self._range_row(layout, "toolbar_sv_min", -70)
-        self.slider_vmax, self.lbl_vmax = self._range_row(layout, "toolbar_sv_max", -20)
+        self.slider_vmin, self.lbl_vmin = self._range_row(layout, "toolbar_sv_min", -90)
+        self.slider_vmax, self.lbl_vmax = self._range_row(layout, "toolbar_sv_max", -30)
         reset = QPushButton(T("toolbar_reset_range"), self)
         reset.clicked.connect(self.reset_range)
         layout.addWidget(reset)
@@ -57,8 +57,8 @@ class DisplayPopover(QWidget):
         return slider, label
 
     def reset_range(self):
-        self.slider_vmin.setValue(-70)
-        self.slider_vmax.setValue(-20)
+        self.slider_vmin.setValue(-90)
+        self.slider_vmax.setValue(-30)
 
 
 class ModeSegmentedWidget(QFrame):

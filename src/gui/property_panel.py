@@ -1107,20 +1107,20 @@ class DisplaySettingsPanel(QWidget):
 
         self.combo_cmap = QComboBox()
         self.combo_cmap.setObjectName("displayColorMap")
-        self.combo_cmap.addItems(["jet", "viridis", "inferno", "gray"])
+        self.combo_cmap.addItems(["viridis", "jet", "inferno", "gray"])
         layout.addRow(T("toolbar_color"), self.combo_cmap)
 
         self.spin_vmin = QDoubleSpinBox()
         self.spin_vmin.setObjectName("displayVmin")
-        self.spin_vmin.setRange(-100.0, 0.0)
-        self.spin_vmin.setValue(-70.0)
+        self.spin_vmin.setRange(-200.0, 100.0)
+        self.spin_vmin.setValue(-90.0)
         self.spin_vmin.setSuffix(" dB")
         layout.addRow(T("toolbar_sv_min"), self.spin_vmin)
 
         self.spin_vmax = QDoubleSpinBox()
         self.spin_vmax.setObjectName("displayVmax")
-        self.spin_vmax.setRange(-100.0, 0.0)
-        self.spin_vmax.setValue(-20.0)
+        self.spin_vmax.setRange(-200.0, 100.0)
+        self.spin_vmax.setValue(-30.0)
         self.spin_vmax.setSuffix(" dB")
         layout.addRow(T("toolbar_sv_max"), self.spin_vmax)
 

@@ -26,7 +26,7 @@ class DisplaySettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         form = QFormLayout()
         self.cmap_combo = QComboBox()
-        self.cmap_combo.addItems(["jet", "viridis", "inferno", "gray"])
+        self.cmap_combo.addItems(["viridis", "jet", "inferno", "gray"])
         self.cmap_combo.setCurrentText("gray" if colormap == "grayscale" else colormap)
         self.vmin_spin = self._range_spin(vmin)
         self.vmax_spin = self._range_spin(vmax)

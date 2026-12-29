@@ -33,7 +33,7 @@ def test_survey_navigation_tracks_sources_and_status(qapp):
         assert panel.file_list.count() == 2
         assert panel.file_list.item(1).text() == "02  second.raw"
         assert panel.file_list.item(1).data(Qt.ItemDataRole.UserRole) == "D:/survey/second.raw"
-        assert "待检查质量与分析区域" in panel.survey_status.text()
+        assert "待设置分析区域" in panel.survey_status.text()
 
         panel.update_survey(has_data=True, busy=True)
         assert "正在处理" in panel.survey_status.text()
