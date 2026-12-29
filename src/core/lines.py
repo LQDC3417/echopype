@@ -8,7 +8,23 @@ from typing import Iterable
 import numpy as np
 
 
-DEFAULT_LINE_COLORS = ("#4ec9b0", "#ffcc00", "#ff6b6b", "#b388ff", "#64b5f6")
+DEFAULT_LINE_COLORS = ("#22D3EE", "#E11D48", "#A78BFA", "#F59E0B", "#60A5FA")
+LEGACY_DEFAULT_LINE_COLORS = {"surface": "#4ec9b0", "bottom": "#ffcc00"}
+
+
+def default_line_color(line_id: str, index: int = 0) -> str:
+    if line_id == "surface":
+        return DEFAULT_LINE_COLORS[0]
+    if line_id == "bottom":
+        return DEFAULT_LINE_COLORS[1]
+    return DEFAULT_LINE_COLORS[2 + index % (len(DEFAULT_LINE_COLORS) - 2)]
+
+
+def migrate_legacy_line_color(line_id: str, color: str) -> str:
+    """只迁移与本线旧默认值相符的颜色，原样保留其他线及自定义色。"""
+    if line_id in LEGACY_DEFAULT_LINE_COLORS and color.lower() == LEGACY_DEFAULT_LINE_COLORS[line_id]:
+        return default_line_color(line_id)
+    return color
 
 
 @dataclass
@@ -55,7 +71,10 @@ class LineManager:
             for line in lines:
                 self._lines[line.id] = line.copy()
             if self.ZERO_ID not in self._lines:
+                # 部分旧记录不含 Zero，补齐引用基线时不能丢掉已读入的自定义线。
+                loaded = self._lines
                 self._install_defaults()
+                self._lines.update(loaded)
 
     def _install_defaults(self) -> None:
         self._lines = {
@@ -109,7 +128,7 @@ class LineManager:
             name.strip(),
             reference_id=reference_id,
             offset_m=float(offset_m),
-            color=color or DEFAULT_LINE_COLORS[len(self._lines) % len(DEFAULT_LINE_COLORS)],
+            color=color or default_line_color(line_id, len(self._lines)),
         )
         self._lines[line_id] = line
         self._touch()
@@ -169,7 +188,10 @@ class LineManager:
             raise ValueError("Zero line cannot be drawn")
         line = self._lines.get(line_id)
         if line is None:
-            line = LineDefinition(line_id, "Bottom" if line_id == self.BOTTOM_ID else line_id, color="#ffcc00")
+            line = LineDefinition(
+                line_id, "Bottom" if line_id == self.BOTTOM_ID else line_id,
+                color=default_line_color(line_id, len(self._lines)),
+            )
             self._lines[line_id] = line
         arr = np.asarray(values, dtype=np.float32).reshape(-1)
         times = None if ping_times is None else np.asarray(ping_times).reshape(-1)
@@ -250,7 +272,9 @@ class LineManager:
                 reference_id=record.get("reference_id"),
                 offset_m=float(record.get("offset_m", 0.0)),
                 visible=bool(record.get("visible", True)),
-                color=record.get("color", DEFAULT_LINE_COLORS[0]),
+                color=migrate_legacy_line_color(
+                    record["id"], record.get("color") or default_line_color(record["id"], len(lines))
+                ),
                 values=None if record.get("values") is None else np.asarray(record["values"], dtype=np.float32),
                 ping_times=(
                     None

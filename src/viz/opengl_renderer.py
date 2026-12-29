@@ -31,6 +31,7 @@ from OpenGL.GL import (
     GL_MODELVIEW,
     GL_NEAREST,
     GL_NICEST,
+    GL_ONE,
     GL_ONE_MINUS_SRC_ALPHA,
     GL_PROJECTION,
     GL_QUADS,
@@ -47,7 +48,7 @@ from OpenGL.GL import (
     GL_VERTEX_ARRAY,
     glBegin,
     glBindTexture,
-    glBlendFunc,
+    glBlendFuncSeparate,
     glClear,
     glClearColor,
     glColor4f,
@@ -70,7 +71,6 @@ from OpenGL.GL import (
     glPopMatrix,
     glPushClientAttrib,
     glPushMatrix,
-    glScalef,
     glScissor,
     glTexCoord2f,
     glTexImage2D,
@@ -86,9 +86,12 @@ from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QMenu, QToolTip
 
+from src.core.lines import default_line_color
 from src.gui.toolbars import MouseMode
 from src.viz.color_lut import color_indices, color_lut
-from src.viz.echogram_viewport import EchogramViewport
+from src.viz.echogram_viewport import (
+    DEFAULT_GRID_ALPHA, MAX_GRID_ALPHA, SURFACE_DASH_LENGTH, EchogramViewport,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -154,15 +157,12 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         self._grid_vmax = -20.0
         self._grid_colors_cache = None   # 缓存的颜色数组 (N, 3) RGB
         self._grid_colors_dirty = True   # 颜色缓存是否需要更新
-        self._grid_alpha = 0.28          # 网格填充透明度（浅色仪器风）
+        self._grid_alpha = DEFAULT_GRID_ALPHA
+        self._show_grid_labels = True
         self._grid_meta = None           # {"n_cells", "vmin", "vmax", "color_by"}
         self._grid_drawn_cells = 0       # 本帧实际绘制的单元数（诊断）
 
         # ??????????
-        self._bottom_line_color = (0.8, 0.6, 0.0, 1.0)  # ???
-        self._bottom_line_width = 2.0
-        self._surface_line_color = (0.2, 1.0, 0.4, 0.8)  # ???
-        self._surface_line_width = 1.5
         self._preview_line_color = (1.0, 0.5, 0.0, 0.8)  # ??
         self._preview_line_width = 2.0
 
@@ -516,8 +516,12 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         self.update()
 
     def set_grid_alpha(self, alpha: float) -> None:
-        """网格填充透明度 0–1。"""
-        self._grid_alpha = float(min(1.0, max(0.0, alpha)))
+        """网格填充不透明度与显示面板共用 0–60% 范围。"""
+        self._grid_alpha = min(MAX_GRID_ALPHA, max(0., float(alpha)))
+        self.update()
+
+    def set_grid_labels_visible(self, visible: bool) -> None:
+        self._show_grid_labels = bool(visible)
         self.update()
 
     def grid_summary(self) -> dict | None:
@@ -545,10 +549,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
                 if self.target_grid is not None:
                     samples, _ = self.target_grid.map_samples(targets_df, pings, samples)
             self._single_targets = np.column_stack([pings, samples])
-            # 以数据坐标一次构建全部十字，平移和缩放交给 GL 矩阵。
-            offsets = np.array([[-.35, 0], [.35, 0], [0, -.35], [0, .35]], np.float32)
-            valid = self._single_targets[np.isfinite(self._single_targets).all(axis=1)]
-            self._target_vertices = (valid[:, None, :] + offsets).reshape(-1, 2)
         self.targets_changed.emit(targets_df)
         self.update()
 
@@ -664,7 +664,8 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
     def _draw_native_scene(self):
         labels = []
         glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        # 声图底色不透明，叠加时保留目标 alpha，避免 Qt 合成窗口时重复混色。
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
         glEnable(GL_LINE_SMOOTH)
         glMatrixMode(GL_PROJECTION)
         glLoadIdentity()
@@ -807,9 +808,9 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
             pad = np.pad(active, 1)
             interior = pad[1:-1, :-2] & pad[1:-1, 2:] & pad[:-2, 1:-1] & pad[2:, 1:-1]
             levels[active & ~interior] = 2
-            palette = [(0, 0, 0, 0), (0, 255, 0, 64), (0, 128, 0, 230)]
+            palette = [(0, 0, 0, 0), (255, 158, 26, 36), (255, 199, 51, 242)]
         else:
-            palette = [(0, 0, 0, 0), (77, 77, 77, 128)]
+            palette = [(0, 0, 0, 0), (100, 116, 139, 108)]
         pixels = np.array(palette, np.uint8).view(np.uint32).ravel()[levels]
         return pixels.view(np.uint8).reshape(*levels.shape, 4)
 
@@ -833,19 +834,12 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
 
     def _draw_named_lines(self) -> None:
         """绘制当前可见命名线；颜色按稳定插入顺序分配。"""
-        palette = (
-            (0.2, 1.0, 0.4, 0.9),
-            (0.8, 0.6, 0.0, 1.0),
-            (1.0, 0.35, 0.35, 0.95),
-            (0.7, 0.5, 1.0, 0.95),
-            (0.3, 0.7, 1.0, 0.95),
-        )
         for index, (line_id, values) in enumerate(self._named_lines.items()):
             if line_id == "bottom" and not self._overlay_visibility["bottom"]:
                 continue
             color = self._hex_color_to_rgba(self._named_line_colors.get(line_id))
             if color is None:
-                color = palette[index % len(palette)]
+                color = self._hex_color_to_rgba(default_line_color(line_id, index))
             self._draw_named_line(values, color, dashed=line_id == "surface")
 
     @staticmethod
@@ -865,32 +859,34 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         line = np.asarray(values, dtype=np.float32).reshape(-1)
         if line.size == 0:
             return
-        base_width = 2.0
-        zoom_factor = min(self._zoom_x, self._zoom_y)
-        line_width = base_width * min(2.0, max(0.5, zoom_factor * 0.5))
-        if dashed:
-            glEnable(GL_LINE_STIPPLE)
-            glLineStipple(4, 0x0F0F)
-        glColor4f(*color)
-        glLineWidth(line_width)
         if line.size == 1:
-            indices = np.array([0, max(0, self._n_pings - 1)], dtype=np.int64)
-            line = np.repeat(line, max(1, self._n_pings))
+            indices = np.array([0, max(0, self._n_pings - 1)])
+            samples = np.repeat(line, 2)
         else:
             indices = self._decimate_bottom_line(line)
-        glBegin(GL_LINE_STRIP)
-        for i in indices:
-            val = line[i]
-            if not np.isfinite(val):
-                glEnd()
-                glBegin(GL_LINE_STRIP)
-                continue
-            x = self._offset_x + i * self._zoom_x
-            y = self._offset_y + val * self._zoom_y
-            glVertex2f(x, y)
-        glEnd()
-        if dashed:
-            glDisable(GL_LINE_STIPPLE)
+            samples = line[indices]
+        # 一次构建顶点，底衬和主线复用同一批坐标，缺测处断开。
+        vertices = np.column_stack((self._offset_x + indices * self._zoom_x,
+                                    self._offset_y + samples * self._zoom_y)).astype(np.float32)
+        finite = np.isfinite(samples)
+        edges = np.flatnonzero(np.diff(finite, prepend=False, append=False)).reshape(-1, 2)
+        ratio = self.devicePixelRatioF()
+        glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT)
+        try:
+            glEnableClientState(GL_VERTEX_ARRAY)
+            glVertexPointer(2, GL_FLOAT, 0, vertices)
+            if dashed:
+                glEnable(GL_LINE_STIPPLE)
+                glLineStipple(max(1, round(SURFACE_DASH_LENGTH * ratio / 4)), 0x0F0F)
+            for rgba, width in self._line_strokes(color, dashed):
+                glColor4f(*rgba)
+                glLineWidth(width * ratio)
+                for start, end in edges:
+                    glDrawArrays(GL_LINE_STRIP, int(start), int(end - start))
+        finally:
+            if dashed:
+                glDisable(GL_LINE_STIPPLE)
+            glPopClientAttrib()
 
     def _draw_bottom_line(self) -> None:
         """兼容旧调用方绘制 Bottom。"""
@@ -922,36 +918,10 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         return np.unique(np.concatenate((mandatory, sampled)))
 
     def _draw_surface_line(self) -> None:
-        """???? ? ???????????????"""
-        sl = self._surface_line
-        if sl is None:
-            return
-
-        # ?????????????
-        base_width = 1.5
-        zoom_factor = min(self._zoom_x, self._zoom_y)
-        line_width = base_width * min(2.0, max(0.5, zoom_factor * 0.5))
-
-        # ??????
-        glEnable(GL_LINE_STIPPLE)
-        glLineStipple(4, 0x0F0F)  # ?????4?????0x0F0F??
-
-        # ????????????
-        glColor4f(0.2, 1.0, 0.4, 0.8)
-        glLineWidth(line_width)
-
-        # ???????????
-        y = self._offset_y + sl * self._zoom_y
-        x0 = self._offset_x
-        x1 = self._offset_x + self._n_pings * self._zoom_x
-
-        # ??????
-        glBegin(GL_LINES)
-        glVertex2f(x0, y)
-        glVertex2f(x1, y)
-        glEnd()
-
-        glDisable(GL_LINE_STIPPLE)
+        """兼容旧调用方绘制 Surface。"""
+        if self._surface_line is not None:
+            self._draw_named_line(np.array([self._surface_line]), self._surface_line_color,
+                                  dashed=True)
 
     def _visible_grid_indices(self):
         """视口裁剪：只返回与绘图区相交的单元索引。"""
@@ -993,8 +963,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         if not indices:
             return
 
-        glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         alpha = self._grid_alpha
 
         glBegin(GL_QUADS)
@@ -1011,8 +979,7 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
                 glVertex2f(x0, y1)
         glEnd()
 
-        # 浅色仪器风：深色描边，避免白底上白线不可见
-        glColor4f(0.12, 0.16, 0.2, 0.55)
+        glColor4f(0.92, 0.95, 0.98, 0.55)
         glLineWidth(1.0)
         glBegin(GL_LINES)
         for i in indices:
@@ -1032,7 +999,7 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
                     glVertex2f(x1, y1)
         glEnd()
 
-        return self._collect_grid_labels(indices)
+        return self._collect_grid_labels(indices) if self._show_grid_labels else []
 
     def _grid_screen_spans(self, cell):
         for p0, p1, s0, s1 in cell["spans"]:
@@ -1091,18 +1058,24 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
 
     @staticmethod
     def _draw_grid_labels(painter, labels):
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setBrush(QColor(255, 255, 255, 224))
         for cx, cy, val, cell_w, cell_h in labels:
             font = QFont("Consolas")
             font.setPixelSize(max(10, min(14, int(cell_h) - 5)))
             painter.setFont(font)
             text = f"{val:.1f}"
             bounds = painter.fontMetrics().boundingRect(text)
-            if bounds.width() + 4 > cell_w or bounds.height() + 2 > cell_h:
+            if bounds.width() + 10 > cell_w or bounds.height() + 4 > cell_h:
                 continue
             bounds.moveCenter(QPoint(round(cx), round(cy)))
-            painter.fillRect(bounds.adjusted(-2, -1, 2, 1), QColor("#F6F8FA"))
+            pill = bounds.adjusted(-5, -2, 5, 2)
+            painter.setPen(Qt.NoPen)
+            painter.drawRoundedRect(pill, pill.height() / 2, pill.height() / 2)
             painter.setPen(QColor("#0F172A"))
             painter.drawText(bounds, Qt.AlignCenter | Qt.TextDontClip, text)
+        painter.restore()
 
     def _draw_bottom_preview(self) -> None:
         """???????? ? ??????????"""
@@ -1130,19 +1103,31 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         glEnd()
 
     def _draw_single_targets(self) -> None:
-        """绘制单体目标标记（红色十字）。"""
-        vertices = self._target_vertices
-        if vertices is None or not len(vertices):
+        """十字保持固定屏幕尺寸，仅缩放或更换数据时重建顶点。"""
+        if self._single_targets is None:
             return
-        glColor4f(1.0, 0.25, 0.2, 0.95)
-        glLineWidth(1.5)
+        zoom = self._zoom_x, self._zoom_y
+        if self._target_vertices is None or self._target_zoom != zoom:
+            offsets = np.array([[-3, 0], [3, 0], [0, -3], [0, 3]], np.float32)
+            valid = self._single_targets[np.isfinite(self._single_targets).all(axis=1)]
+            centers = valid * np.asarray(zoom, np.float32)
+            self._target_vertices = (centers[:, None, :] + offsets).reshape(-1, 2)
+            self._target_zoom = zoom
+        vertices = self._target_vertices
+        if not len(vertices):
+            return
+        ratio = self.devicePixelRatioF()
         glPushMatrix()
         glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT)
         try:
             glTranslatef(self._offset_x, self._offset_y, 0)
-            glScalef(self._zoom_x, self._zoom_y, 1)
             glEnableClientState(GL_VERTEX_ARRAY)
             glVertexPointer(2, GL_FLOAT, 0, vertices)
+            glColor4f(15 / 255, 23 / 255, 42 / 255, .72)
+            glLineWidth(2.6 * ratio)
+            glDrawArrays(GL_LINES, 0, len(vertices))
+            glColor4f(1., 241 / 255, 242 / 255, .95)
+            glLineWidth(1.2 * ratio)
             glDrawArrays(GL_LINES, 0, len(vertices))
         finally:
             glPopClientAttrib()

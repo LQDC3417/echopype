@@ -7,11 +7,12 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtWidgets import QWidget
 
+from src.core.lines import default_line_color
 from src.gui.i18n import T
 from src.gui.plot_card import ProbeCard
 from src.viz.color_lut import color_indices, color_lut
 from src.viz.cursor_coordinates import coordinate_array, depth_at
-from src.viz.echogram_viewport import EchogramViewport
+from src.viz.echogram_viewport import SURFACE_DASH_LENGTH, EchogramViewport
 
 
 class SedProbeCard(ProbeCard):
@@ -156,7 +157,7 @@ class SedEchogramRenderer(EchogramViewport, QWidget):
                     connected = True
                 else:
                     connected = False
-            color = colors.get(key) or ("#159879" if key == "surface" else "#C08717")
+            color = colors.get(key) or default_line_color(key, len(self._paths))
             self._paths[key] = (path, QColor(color))
         self.update()
 
@@ -251,9 +252,16 @@ class SedEchogramRenderer(EchogramViewport, QWidget):
             painter.setRenderHint(QPainter.Antialiasing)
             transform = QTransform(self._zoom_x, 0, 0, self._zoom_y, self._offset_x, self._offset_y)
             for key, (path, color) in self._paths.items():
-                style = Qt.DashLine if key == "surface" else Qt.SolidLine
-                painter.setPen(QPen(color, 1.5, style))
-                painter.drawPath(transform.map(path))
+                screen_path = transform.map(path)
+                dashed = key == "surface"
+                for rgba, width in self._line_strokes(color.getRgbF(), dashed):
+                    pen = QPen(QColor.fromRgbF(*rgba), width)
+                    if dashed:
+                        # Qt 虚线长度以笔宽为单位，换算后两层虚线的间隙完全对齐。
+                        pen.setCapStyle(Qt.FlatCap)
+                        pen.setDashPattern([SURFACE_DASH_LENGTH / width] * 2)
+                    painter.setPen(pen)
+                    painter.drawPath(screen_path)
             painter.setRenderHint(QPainter.Antialiasing, False)
             self._draw_pulses(painter)
             self._draw_linked_crosshair(painter)

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -39,6 +40,10 @@ from PySide6.QtWidgets import (
 from src.gui.icons import icon
 from src.gui.collapsible_section import CollapsibleSection
 from src.gui.i18n import T
+from src.viz.echogram_viewport import (
+    DEFAULT_BOTTOM_WIDTH, DEFAULT_GRID_ALPHA, DEFAULT_SURFACE_WIDTH,
+    LINE_WIDTH_RANGE, MAX_GRID_ALPHA,
+)
 
 # 预设配置文件路径
 PRESETS_FILE = Path(__file__).parent / "assets" / "presets.yaml"
@@ -1124,6 +1129,9 @@ class DisplaySettingsPanel(QWidget):
 
     display_params_changed = Signal(str, float, float)
     grid_overlay_toggled = Signal(bool)
+    grid_alpha_changed = Signal(float)
+    grid_labels_toggled = Signal(bool)
+    line_widths_changed = Signal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1156,9 +1164,74 @@ class DisplaySettingsPanel(QWidget):
         layout.addRow(self.chk_grid_overlay)
         self.chk_grid_overlay.toggled.connect(self.grid_overlay_toggled)
 
+        self.grid_alpha = QSlider(Qt.Horizontal)
+        self.grid_alpha.setRange(0, round(MAX_GRID_ALPHA * 100))
+        self.lbl_grid_alpha = QLabel()
+        opacity = QHBoxLayout()
+        opacity.addWidget(self.grid_alpha, 1)
+        opacity.addWidget(self.lbl_grid_alpha)
+        layout.addRow(T("grid_opacity"), opacity)
+        self.grid_alpha.valueChanged.connect(self._opacity_changed)
+
+        self.chk_grid_labels = QCheckBox(T("show_grid_labels"))
+        self.chk_grid_labels.toggled.connect(self.grid_labels_toggled)
+        layout.addRow(self.chk_grid_labels)
+
+        self.spin_bottom_width = QDoubleSpinBox()
+        self.spin_surface_width = QDoubleSpinBox()
+        for spin, label in ((self.spin_bottom_width, "bottom_width"),
+                            (self.spin_surface_width, "surface_width")):
+            spin.setDecimals(1)
+            spin.setRange(*LINE_WIDTH_RANGE)
+            spin.setSingleStep(.2)
+            spin.setSuffix(T("width_unit"))
+            layout.addRow(T(label), spin)
+            spin.valueChanged.connect(self._widths_changed)
+
+        self.btn_reset_display = QPushButton(T("reset_display"))
+        self.btn_reset_display.setToolTip(T("reset_display_hint"))
+        self.btn_reset_display.clicked.connect(self.reset_style)
+        layout.addRow(self.btn_reset_display)
+        self.reset_style()
+
         self.combo_cmap.currentTextChanged.connect(self._emit_changed)
         self.spin_vmin.valueChanged.connect(self._emit_changed)
         self.spin_vmax.valueChanged.connect(self._emit_changed)
+
+    def _opacity_changed(self, value):
+        self.lbl_grid_alpha.setText(T("grid_percent", value=value))
+        self.grid_alpha_changed.emit(value / 100)
+
+    def _widths_changed(self):
+        self.line_widths_changed.emit(self.spin_bottom_width.value(), self.spin_surface_width.value())
+
+    def reset_style(self):
+        """仅重置叠加样式，保留当前项目的色图、dB 范围和网格开关。"""
+        self.grid_alpha.setValue(round(DEFAULT_GRID_ALPHA * 100))
+        self.chk_grid_labels.setChecked(True)
+        self.spin_bottom_width.setValue(DEFAULT_BOTTOM_WIDTH)
+        self.spin_surface_width.setValue(DEFAULT_SURFACE_WIDTH)
+
+    def bind_settings(self, settings: QSettings):
+        """主窗口启用持久化后调用，先恢复再监听，避免加载时覆盖其他项。"""
+        self.grid_alpha.setValue(round(100 * settings.value(
+            "display/gridAlpha", DEFAULT_GRID_ALPHA, type=float
+        )))
+        self.chk_grid_labels.setChecked(settings.value("display/gridLabels", True, type=bool))
+        self.spin_bottom_width.setValue(settings.value(
+            "display/bottomWidth", DEFAULT_BOTTOM_WIDTH, type=float
+        ))
+        self.spin_surface_width.setValue(settings.value(
+            "display/surfaceWidth", DEFAULT_SURFACE_WIDTH, type=float
+        ))
+        self.grid_alpha_changed.connect(lambda alpha: settings.setValue("display/gridAlpha", alpha))
+        self.grid_labels_toggled.connect(lambda show: settings.setValue("display/gridLabels", show))
+        self.spin_bottom_width.valueChanged.connect(
+            lambda width: settings.setValue("display/bottomWidth", width)
+        )
+        self.spin_surface_width.valueChanged.connect(
+            lambda width: settings.setValue("display/surfaceWidth", width)
+        )
 
     def _emit_changed(self, *_args):
         vmin = min(self.spin_vmin.value(), self.spin_vmax.value() - 0.1)

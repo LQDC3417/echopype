@@ -353,6 +353,17 @@ _TEXTS = {
     "btn_apply_current_layer": {"zh": "应用到当前 Layer", "en": "Apply to Current Layer"},
     "tab_echo_integration": {"zh": "回声积分", "en": "Echo Integration"},
     "tab_lines": {"zh": "线段", "en": "Lines"},
+    "grid_opacity": {"zh": "网格不透明度", "en": "Grid opacity"},
+    "grid_percent": {"zh": "{value}%", "en": "{value}%"},
+    "show_grid_labels": {"zh": "显示网格数值", "en": "Show grid values"},
+    "bottom_width": {"zh": "底线宽度", "en": "Bottom width"},
+    "surface_width": {"zh": "表线宽度", "en": "Surface width"},
+    "width_unit": {"zh": " px", "en": " px"},
+    "reset_display": {"zh": "恢复默认显示样式", "en": "Reset Display Defaults"},
+    "reset_display_hint": {
+        "zh": "仅恢复网格不透明度、数值标签和线宽。保留色图、声强范围和网格开关。",
+        "en": "Reset grid opacity, value labels and line widths. Keep the color map, dB range and grid visibility.",
+    },
     "show_grid_overlay": {"zh": "显示积分网格", "en": "Show Integration Grid"},
     "grid_overlay_hint": {
         "zh": "积分完成后在声图叠加 ESU 单元（按 mean_Sv 着色）",

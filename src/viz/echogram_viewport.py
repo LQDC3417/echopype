@@ -6,13 +6,25 @@ from PySide6.QtCore import QEvent, QPointF, QRect, QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QPen, QWheelEvent
 from PySide6.QtWidgets import QScrollBar
 
+from src.core.lines import DEFAULT_LINE_COLORS
 from src.viz.color_legend import ColorLegend
+
+DEFAULT_BOTTOM_WIDTH = 2.4
+DEFAULT_SURFACE_WIDTH = 1.8
+DEFAULT_GRID_ALPHA = 0.16
+MAX_GRID_ALPHA = 0.60
+LINE_WIDTH_RANGE = (1.0, 4.0)
+SURFACE_DASH_LENGTH = 8
 
 
 class EchogramViewport:
     _SCROLL_UNITS = 1_000_000
 
     def _init_viewport(self, unit_label="Sv (dB)"):
+        self._surface_line_color = QColor(DEFAULT_LINE_COLORS[0]).getRgbF()
+        self._bottom_line_color = QColor(DEFAULT_LINE_COLORS[1]).getRgbF()
+        self._bottom_line_width = DEFAULT_BOTTOM_WIDTH
+        self._surface_line_width = DEFAULT_SURFACE_WIDTH
         self.target_grid = None
         self._linked_crosshair = None
         self._n_pings = self._n_samples = 0
@@ -32,6 +44,22 @@ class EchogramViewport:
 
         # 启用鼠标追踪（用于悬停检测）
         self.setMouseTracking(True)
+
+    def set_line_widths(self, bottom: float, surface: float) -> None:
+        low, high = LINE_WIDTH_RANGE
+        self._bottom_line_width = min(high, max(low, float(bottom)))
+        self._surface_line_width = min(high, max(low, float(surface)))
+        self.update()
+
+    def _line_strokes(self, color, dashed):
+        """按逻辑像素定义底衬和主线，避免两幅声图随缩放改变线宽。"""
+        if dashed:
+            width = self._surface_line_width
+            halo = (15 / 255, 23 / 255, 42 / 255, .50), width + 1.4
+        else:
+            width = self._bottom_line_width
+            halo = (1., 1., 1., .72), width + 1.8
+        return halo, (color, width)
 
     def get_view_state(self):
         """归一化边界，独立于两块画布各自的像素尺寸。"""

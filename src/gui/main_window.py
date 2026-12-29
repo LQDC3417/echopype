@@ -777,10 +777,15 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self._act_grid.toggled.connect(
             lambda visible: self.property_panel.display.chk_grid_overlay.setChecked(visible)
         )
-        self.property_panel.display.grid_overlay_toggled.connect(self._act_grid.setChecked)
-        self.property_panel.display.display_params_changed.connect(
-            self._on_display_params_changed
-        )
+        display = self.property_panel.display
+        display.grid_overlay_toggled.connect(self._act_grid.setChecked)
+        display.display_params_changed.connect(self._on_display_params_changed)
+        display.grid_alpha_changed.connect(self.echogram.set_grid_alpha)
+        display.grid_labels_toggled.connect(self.echogram.set_grid_labels_visible)
+        display.line_widths_changed.connect(self.echogram.set_line_widths)
+        display.line_widths_changed.connect(self.sed_echogram.set_line_widths)
+        if self._ui_persistence_enabled:
+            display.bind_settings(self._ui_settings)
 
         # Echogram 交互
         self.echogram.mouse_moved.connect(self.statusbar.set_coords)
