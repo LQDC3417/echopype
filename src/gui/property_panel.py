@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.gui.icons import icon
+from src.gui.collapsible_section import CollapsibleSection
 from src.gui.i18n import T
 
 # 预设配置文件路径
@@ -1264,6 +1265,7 @@ class PropertyPanel(QWidget):
             if btn is not None:
                 btn.setProperty("cssClass", None)
 
+        self._sections = {}
         self._tabs = QTabWidget()
         self._tabs.setObjectName("propertyTaskTabs")
         self._tabs.setDocumentMode(True)
@@ -1280,7 +1282,21 @@ class PropertyPanel(QWidget):
             self.processing.school_group,
         ):
             proc_layout.addWidget(self._take_processing_widget(w))
-        apply_row = QVBoxLayout()
+        proc_layout.addWidget(self._make_export_panel())
+        proc_layout.addStretch()
+
+        # 只滚动参数组，底部两个操作始终留在当前任务页内。
+        self.proc_tab = QWidget()
+        tab_layout = QVBoxLayout(self.proc_tab)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
+        tab_layout.setSpacing(0)
+        self.proc_scroll = self._scroll_wrap(proc_page)
+        tab_layout.addWidget(self.proc_scroll, 1)
+        footer = QFrame()
+        footer.setObjectName("stickyBar")
+        apply_row = QVBoxLayout(footer)
+        apply_row.setContentsMargins(8, 8, 8, 8)
+        apply_row.setSpacing(5)
         self.btn_apply_current = QPushButton(T("btn_apply_current_short"))
         self.btn_apply_current.setToolTip(T("btn_apply_current_layer"))
         self.btn_apply_current.setObjectName("btnApplyCurrent")
@@ -1292,10 +1308,8 @@ class PropertyPanel(QWidget):
         self.btn_apply_all.clicked.connect(self.apply_all_clicked)
         apply_row.addWidget(self.btn_apply_current)
         apply_row.addWidget(self.btn_apply_all)
-        proc_layout.addLayout(apply_row)
-        proc_layout.addWidget(self._make_export_panel())
-        proc_layout.addStretch()
-        self._tabs.addTab(self._scroll_wrap(proc_page), T("task_processing"))
+        tab_layout.addWidget(footer)
+        self._tabs.addTab(self.proc_tab, T("task_processing"))
         self._tabs.setTabToolTip(0, T("tab_processing"))
 
         ei_page = QWidget()
@@ -1388,13 +1402,17 @@ class PropertyPanel(QWidget):
         scroll.setWidget(widget)
         return scroll
 
-    @staticmethod
-    def _take_processing_widget(widget: QWidget) -> QWidget:
-        parent = widget.parentWidget()
-        if parent is not None and parent.layout() is not None:
-            parent.layout().removeWidget(widget)
-        widget.setParent(None)
-        return widget
+    def _take_processing_widget(self, widget: QGroupBox) -> CollapsibleSection:
+        # 保留五个任务页及其控件实例，只替换参数组的外层标题。
+        section = CollapsibleSection(widget.title(), expanded=widget not in (
+            self.processing.preset_group, self.processing.school_group, self.processing.real_sed_group,
+        ))
+        self._sections[widget] = section
+        widget.setTitle("")
+        widget.setProperty("collapsible", True)
+        widget.layout().setContentsMargins(0, 0, 0, 0)
+        section.body_layout.addWidget(widget)
+        return section
 
     def _make_export_panel(self) -> QWidget:
         panel = QWidget()
@@ -1479,6 +1497,13 @@ class PropertyPanel(QWidget):
             "stats": 4,
         }.get(kind, 0)
         self._tabs.setCurrentIndex(tab_index)
+        group = {"noise": "noise", "schools": "school", "integration": "integration",
+                 "sed": "real_sed", "bottom": "bottom", "sv": "channel"}.get(kind)
+        if group:
+            section = self._sections[getattr(self.processing, f"{group}_group")]
+            section.set_expanded(True)
+            scroll = self.proc_scroll if tab_index == 0 else self._tabs.currentWidget()
+            scroll.ensureWidgetVisible(section.header)
 
     def save_settings(self):
         self.processing.save_settings()

@@ -24,6 +24,10 @@ logger = logging.getLogger(__name__)
 class ProcessingMixin:
     """处理流水线：Sv计算、噪声去除、底部检测、鱼群检测、网格分析"""
 
+    def _report_step_result(self, text):
+        self.statusbar.set_status(text)
+        self._message_text.appendPlainText(text)
+
     def _compute_sv(self):
         if self._echodata is None or self._config is None:
             return
@@ -39,7 +43,7 @@ class ProcessingMixin:
         self._ds_Sv = ds_Sv
         self._ds_Sv_analysis = None  # 清除裁剪缓存，等待后续重新裁剪
         self.statusbar.hide_progress()
-        self.statusbar.set_status(T("msg_sv_computed"))
+        self._report_step_result(T("msg_sv_computed"))
 
         sv = squeeze_sv(ds_Sv["Sv"].values)
 
@@ -96,10 +100,11 @@ class ProcessingMixin:
 
     def _on_noise_policy_changed(self, check_state):
         """明确保存重算时是否运行自动去噪；部分勾选表示旧项目策略未知。"""
-        if int(check_state) == int(Qt.PartiallyChecked):
+        state = Qt.CheckState(check_state)
+        if state == Qt.CheckState.PartiallyChecked:
             self._noise_enabled = None
             return
-        enabled = int(check_state) == int(Qt.Checked)
+        enabled = state == Qt.CheckState.Checked
         if self._noise_enabled is enabled:
             return
         self._noise_enabled = enabled
@@ -161,12 +166,10 @@ class ProcessingMixin:
             if sv_display.ndim == 3:
                 sv_display = sv_display[0]
             self.echogram.set_data(sv_display)
-            self._set_canvas_has_data(True)
-            self.statusbar.set_status(T("msg_noise_removed"))
         else:
             self.echogram.set_data(sv_raw)
-            self._set_canvas_has_data(True)
-            self.statusbar.set_status(T("msg_noise_removed"))
+        self._set_canvas_has_data(True)
+        self._report_step_result(T("msg_noise_removed"))
 
         # 恢复手动编辑的底线（set_data 不清除底线，但重新渲染可能需要恢复）
         if hasattr(self, "line_manager"):
@@ -276,7 +279,7 @@ class ProcessingMixin:
         self.echogram.set_analysis_region_enabled(True)
         self._apply_analysis_region_to_ds()
 
-        self.statusbar.set_status(T("msg_bottom_detected"))
+        self._report_step_result(T("msg_bottom_detected"))
 
         # 自动切换到绘制底线模式（不阻塞信号，让 mode_changed 正常触发）
         if not getattr(self, "_run_all_chain", False):
@@ -395,6 +398,10 @@ class ProcessingMixin:
         始终执行裁剪（不受 _analysis_region_enabled 开关控制），
         确保所有分析操作一致地只在表线→底线水体区域进行。
         """
+        if hasattr(self, "plot_card"):
+            self.plot_card.set_analysis_region(
+                self._surface_depth_m if self._ds_Sv is not None and self._analysis_region_enabled else None
+            )
         if self._ds_Sv is None:
             self._ds_Sv_analysis = None
             return
@@ -523,7 +530,7 @@ class ProcessingMixin:
         self.stats_dialog.update_schools(schools_df)
         self.property_panel.stats.update_schools(schools_df)
         self.statusbar.hide_progress()
-        self.statusbar.set_status(T("msg_schools_detected", n=n_pixels))
+        self._report_step_result(T("msg_schools_detected", n=n_pixels))
 
         # 缓存鱼群状态
         self._save_file_state()
@@ -544,11 +551,17 @@ class ProcessingMixin:
             self.pipeline_done.emit()
 
     def _run_all(self):
-        if self._echodata is None or self._run_all_chain:
+        if self._run_all_chain or (self._current_worker and self._current_worker.isRunning()):
+            return
+        if self._ds_Sv is None and self._echodata is None:
             QMessageBox.warning(self, T("dialog_warning"), T("msg_import_first"))
             return
         self._run_all_chain = True
-        self._compute_sv()
+        # 已打开项目/合并数据直接从当前通道开始，避免重新计算时丢失通道状态。
+        if self._ds_Sv is not None:
+            self._apply_noise_params()
+        else:
+            self._compute_sv()
 
     def _show_stats(self):
         """显示统计对话框"""
@@ -585,6 +598,7 @@ class ProcessingMixin:
 
         self._mark_results_stale("integration")
 
+        self.pipeline_step.emit(T("step_integration"))
         self.statusbar.show_progress(T("msg_integration_running"))
         worker = IntegrationWorker(
             self._ds_Sv, self._config,
@@ -629,7 +643,7 @@ class ProcessingMixin:
         self.stats_dialog.update_integration(df)
         self.property_panel.update_integration_preview(df)
         self.property_panel.show_task("integration")
-        self.statusbar.set_status(T("msg_integration_done", n=len(df)))
+        self._report_step_result(T("msg_integration_done", n=len(df)))
         # echogram 网格叠加（按 mean_Sv 着色，列名映射到渲染器期望格式）
         try:
             overlay_df = df.rename(columns={"depth_start": "depth_lo", "depth_end": "depth_hi"})

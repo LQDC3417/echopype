@@ -11,7 +11,14 @@
     set_language("zh")  # 切换到中文（默认）
 """
 
-# 当前语言 (zh / en)
+from PySide6.QtCore import QObject, Signal
+
+
+class _LanguageEvents(QObject):
+    changed = Signal()
+
+
+language_events = _LanguageEvents()
 _current_language = "zh"
 
 # ═══════════════════════════════════════════════════════════════
@@ -576,6 +583,7 @@ _TEXTS = {
     # ── 网格分析错误 ──
 
     # ── 管线步骤名 ──
+    "pipeline_complete": {"zh": "处理流程已完成", "en": "Processing complete"},
     "pipeline_sv": {"zh": "计算 Sv", "en": "Compute Sv"},
     "pipeline_noise": {"zh": "噪声去除", "en": "Noise Removal"},
     "pipeline_bottom": {"zh": "底部检测", "en": "Bottom Detection"},
@@ -610,6 +618,70 @@ _TEXTS = {
         "zh": "语言已切换为中文，重启应用后生效",
         "en": "Language switched to English, restart to apply",
     },
+
+    # 昼光工作台
+    "edit_line": {"zh": "编辑线段", "en": "Edit line"},
+    "draw_line": {"zh": "绘制线段", "en": "Draw line"},
+    "toolbar_display_sv": {"zh": "显示 / Sv", "en": "Display / Sv"},
+    "toolbar_display_summary_fmt": {"zh": "{cmap} · {vmin}~{vmax} dB", "en": "{cmap} · {vmin}~{vmax} dB"},
+    "toolbar_reset_range": {"zh": "重置范围 (-70 ~ -20 dB)", "en": "Reset Range (-70 ~ -20 dB)"},
+    "toolbar_panels": {"zh": "面板", "en": "Panels"},
+    "tooltip_shortcut_fmt": {"zh": "{text} ({shortcut})", "en": "{text} ({shortcut})"},
+    "toolbar_import_raw": {"zh": "导入 Raw", "en": "Import Raw"},
+    "toolbar_open_stats": {"zh": "打开详细统计表", "en": "Open Detailed Statistics"},
+    "step_sv": {"zh": "Sv 校准", "en": "Sv Calibration"},
+    "step_noise": {"zh": "背景去噪", "en": "Background Noise"},
+    "step_bottom": {"zh": "底线锁定", "en": "Bottom Lock"},
+    "step_schools": {"zh": "鱼群识别", "en": "School Detection"},
+    "step_integration": {"zh": "回声积分", "en": "Echo Integration"},
+    "step_analysis_region_fmt": {"zh": "表线 {surface:.1f} m ~ 海底水体限定", "en": "Surface {surface:.1f} m ~ seabed water column"},
+    "step_pending": {"zh": "待运行", "en": "Pending"},
+    "step_running": {"zh": "运行中", "en": "Running"},
+    "step_done_fmt": {"zh": "{name} · {detail}", "en": "{name} · {detail}"},
+    "step_esu_fmt": {"zh": "{n} ESU · 已叠加", "en": "{n} ESU · overlaid"},
+    "step_schools_count_fmt": {"zh": "{n} 群", "en": "{n} schools"},
+    "plot_title_fmt": {"zh": "深度 (m) · {channel} Volume Backscattering Strength Sv (dB re 1 m⁻¹)", "en": "Depth (m) · {channel} Volume Backscattering Strength Sv (dB re 1 m⁻¹)"},
+    "plot_title_default": {"zh": "深度 (m) · Sv (dB re 1 m⁻¹)", "en": "Depth (m) · Sv (dB re 1 m⁻¹)"},
+    "probe_ping": {"zh": "Ping", "en": "Ping"},
+    "probe_depth": {"zh": "深度", "en": "Depth"},
+    "probe_cursor": {"zh": "游标", "en": "Cursor"},
+    "probe_cursor_fmt": {"zh": "Ping #{ping:,} · {depth:.2f} m", "en": "Ping #{ping:,} · {depth:.2f} m"},
+    "probe_sv": {"zh": "Sv（去噪）", "en": "Sv (clean)"},
+    "probe_sv_fmt": {"zh": "{sv:.1f} dB", "en": "{sv:.1f} dB"},
+    "probe_gps": {"zh": "GPS", "en": "GPS"},
+    "probe_empty": {"zh": "移动鼠标查看数值", "en": "Move cursor to inspect"},
+    "insp_tab_params": {"zh": "参数调优", "en": "Parameters"},
+    "insp_tab_tables": {"zh": "积分与鱼群表", "en": "Integration & Schools"},
+    "insp_tab_qc": {"zh": "质检 · 多频", "en": "QC · Multi-freq"},
+    "insp_btn_open_stats": {"zh": "打开详细统计表", "en": "Open Stats Table"},
+    "insp_integration_group": {"zh": "回声积分单元", "en": "Integration Cells"},
+    "insp_schools_group": {"zh": "鱼群清单", "en": "School List"},
+    "insp_qc_group": {"zh": "质检摘要", "en": "QC Summary"},
+    "insp_qc_status": {"zh": "状态", "en": "Status"},
+    "insp_qc_sv_range": {"zh": "Sv 范围", "en": "Sv Range"},
+    "insp_qc_nan_ratio": {"zh": "NaN 比例", "en": "NaN Ratio"},
+    "insp_qc_bottom": {"zh": "底线连续性", "en": "Bottom Continuity"},
+    "insp_qc_none": {"zh": "未检查", "en": "Not checked"},
+    "nav_all_pings_fmt": {"zh": "全航程 {pings:,} pings", "en": "Full track {pings:,} pings"},
+    "var_empty_hint": {"zh": "导入 Raw 文件后可查看变量", "en": "Import Raw files to view variables"},
+    "dock_bottom_title": {"zh": "区域与日志", "en": "Regions & Log"},
+    "empty_title": {"zh": "开始探索声学数据", "en": "Explore Acoustic Data"},
+    "empty_subtitle": {"zh": "导入 Raw 文件，或打开已有项目继续分析。", "en": "Import Raw files or open a project to continue your analysis."},
+    "empty_btn_import": {"zh": "导入 Raw 文件", "en": "Import Raw Files"},
+    "empty_btn_open": {"zh": "打开项目", "en": "Open Project"},
+    "empty_recent_title": {"zh": "最近项目", "en": "Recent Projects"},
+    "empty_hint": {"zh": "Ctrl+I 导入 · 可从工具栏打开面板", "en": "Ctrl+I to import · Open panels from the toolbar"},
+    "context_no_file": {"zh": "未打开文件", "en": "No file open"},
+    "context_channel_fmt": {"zh": "通道: {channel}", "en": "Channel: {channel}"},
+    "context_shape_fmt": {"zh": "{pings} pings × {samples} samples", "en": "{pings} pings × {samples} samples"},
+    "fileset_default_name": {"zh": "自定义预设", "en": "Custom Preset"},
+    "surface_bottom_group": {"zh": "表线与底部检测", "en": "Surface & Bottom Detection"},
+    "btn_redetect_bottom": {"zh": "重检底线", "en": "Re-detect Bottom"},
+    "btn_manual_draw": {"zh": "手动绘制", "en": "Draw Manually"},
+    "analysis_tools_group": {"zh": "质量检查与专项分析", "en": "Quality & Analysis Tools"},
+    "region_count_fmt": {"zh": "{n} 个区域", "en": "{n} regions"},
+    "integration_summary_headers": {"zh": ["ESU", "深度层", "平均 Sv", "密度(ind/ha)"], "en": ["ESU", "Depth Layer", "Mean Sv", "Density (ind/ha)"]},
+    "msg_real_sed_need_single_raw": {"zh": "真实 SED 需要单个 Raw 文件的分裂波束数据，请单独导入 Raw 文件。", "en": "Real SED requires split-beam data from a single Raw file. Import one Raw file."},
 }
 
 
@@ -649,8 +721,9 @@ def set_language(lang: str):
         语言代码: "zh" 或 "en"
     """
     global _current_language
-    if lang in ("zh", "en"):
+    if lang in ("zh", "en") and lang != _current_language:
         _current_language = lang
+        language_events.changed.emit()
 
 
 def get_language() -> str:

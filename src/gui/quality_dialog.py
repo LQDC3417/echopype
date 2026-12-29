@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.gui.i18n import T
+from src.gui.theme import THEME_TOKENS
 
 
 class QualityDialog(QDialog):
@@ -73,7 +74,7 @@ class QualityDialog(QDialog):
             "font-size: 16px; font-weight: bold; border-radius: 6px; padding: 6px;"
         )
         # 默认等待状态
-        self._set_status(T("quality_waiting"), "#718096", "#EDF2F7")
+        self._set_status(T("quality_waiting"), THEME_TOKENS["text_secondary"], THEME_TOKENS["bg_control"])
 
     def _set_status(self, text, text_color, bg_color):
         """设置状态栏样式"""
@@ -154,7 +155,8 @@ class QualityDialog(QDialog):
 
         self.warnings_list = QListWidget()
         self.warnings_list.setStyleSheet(
-            "QListWidget { background: #FFF5F5; border: 1px solid #FEB2B2; "
+            f"QListWidget {{ background: {THEME_TOKENS['warn_bg']}; "
+            f"color: {THEME_TOKENS['warn_fg']}; border: 1px solid {THEME_TOKENS['warn_border']}; "
             "border-radius: 4px; padding: 4px; }"
             "QListWidget::item { padding: 3px 0; }"
         )
@@ -188,7 +190,7 @@ class QualityDialog(QDialog):
         # 更新底线质量
         if bottom_result is not None:
             self._update_bottom_section(bottom_result)
-            self.bottom_group.setVisible(True)
+        self.bottom_group.setVisible(bottom_result is not None)
 
         # 更新警告列表
         self._update_warnings(sv_result, bottom_result)
@@ -254,8 +256,8 @@ class QualityDialog(QDialog):
 
         # 判定整体状态
         if not sv_valid or not bottom_valid:
-            self._set_status(T("quality_failed"), "#9B2C2C", "#FFF5F5")
+            self._set_status(T("quality_failed"), THEME_TOKENS["err_fg"], THEME_TOKENS["err_bg"])
         elif has_sv_warnings or has_bottom_warnings:
-            self._set_status(T("quality_warn"), "#975A16", "#FFFFF0")
+            self._set_status(T("quality_warn"), THEME_TOKENS["warn_fg"], THEME_TOKENS["warn_bg"])
         else:
-            self._set_status(T("quality_passed"), "#276749", "#F0FFF4")
+            self._set_status(T("quality_passed"), THEME_TOKENS["ok_fg"], THEME_TOKENS["ok_bg"])

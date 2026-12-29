@@ -71,6 +71,7 @@ class ExportDialog(QDialog):
         btn_cancel.clicked.connect(self.reject)
         btn_layout.addWidget(btn_cancel)
         btn_ok = QPushButton(T("export_confirm"))
+        btn_ok.setProperty("cssClass", "primary")
         btn_ok.setDefault(True)
         btn_ok.clicked.connect(self.accept)
         btn_layout.addWidget(btn_ok)

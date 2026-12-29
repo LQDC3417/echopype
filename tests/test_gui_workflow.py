@@ -5,21 +5,28 @@ from src.gui.welcome_dialog import WelcomeDialog
 from src.gui.i18n import get_language, set_language
 
 
-def test_echogram_toolbar_has_line_selector_and_no_display_range_controls():
+def test_echogram_toolbar_keeps_line_selector_and_groups_range_in_popover():
     QApplication.instance() or QApplication([])
     toolbar = EchogramToolBar()
 
     assert hasattr(toolbar, "line_combo")
     assert hasattr(toolbar, "draw_line_action")
-    assert not hasattr(toolbar, "cmap_combo")
-    assert not hasattr(toolbar, "slider_vmin")
+    assert toolbar.cmap_combo is toolbar.display_popover.cmap_combo
+    assert toolbar.slider_vmin is toolbar.display_popover.slider_vmin
+    assert toolbar.slider_vmax is toolbar.display_popover.slider_vmax
+    assert toolbar._display_button.menu() is toolbar._display_menu
 
 
-def test_standard_toolbar_does_not_expose_run_all_action():
+def test_standard_toolbar_exposes_single_run_all_action():
     QApplication.instance() or QApplication([])
     toolbar = StandardToolBar()
 
-    assert not hasattr(toolbar, "_run_act")
+    assert toolbar.actions().count(toolbar._run_act) == 1
+    assert toolbar._run_act.shortcut().toString() == "F5"
+    requests = []
+    toolbar.run_clicked.connect(lambda: requests.append(True))
+    toolbar._run_act.trigger()
+    assert requests == [True]
 
 
 def test_welcome_dialog_exposes_new_and_open_project_actions():

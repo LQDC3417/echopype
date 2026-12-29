@@ -3,6 +3,8 @@
 import logging
 
 from src.gui.i18n import T
+from src.gui.quality_dialog import QualityDialog
+from src.gui.multifreq_dialog import MultifreqDialog
 from PySide6.QtWidgets import QMessageBox
 
 from src.gui.workers import (
@@ -40,32 +42,9 @@ class AnalysisMixin:
     def _on_quality_done(self, result):
         """质量检查完成 → 弹窗显示结果"""
         self.statusbar.hide_progress()
-        sv_check = result.get("sv", {})
-        bl_check = result.get("bottom")
-
-        lines = [f"═══ {T('quality_title')} ═══\n"]
-
-        # Sv 检查
-        valid_icon = "✅" if sv_check.get("valid") else "⚠️"
-        lines.append(f"{valid_icon} {T('quality_report_sv_data', pings=sv_check.get('total_pings', 0), samples=sv_check.get('total_samples', 0))}")
-        sv_range = sv_check.get("sv_range", (0, 0))
-        lines.append(f"   {T('quality_report_sv_range', min=sv_range[0], max=sv_range[1])}")
-        lines.append(f"   {T('quality_report_nan', ratio=sv_check.get('nan_ratio', 0))}")
-        for w in sv_check.get("warnings", []):
-            lines.append(f"   ⚠ {w}")
-
-        # 底线检查
-        if bl_check:
-            lines.append("")
-            bl_icon = "✅" if bl_check.get("valid") else "⚠️"
-            lines.append(f"{bl_icon} {T('quality_report_bottom', n=bl_check.get('valid_pings', 0))}")
-            lines.append(f"   {T('quality_report_nan', ratio=bl_check.get('nan_ratio', 0))}")
-            for w in bl_check.get("warnings", []):
-                lines.append(f"   ⚠ {w}")
-
-        all_valid = sv_check.get("valid", False) and (bl_check is None or bl_check.get("valid", False))
-        title = T("quality_report_title_pass") if all_valid else T("quality_report_title_fail")
-        QMessageBox.information(self, title, "\n".join(lines))
+        dialog = QualityDialog(self)
+        dialog.load_results(result.get("sv", {}), result.get("bottom"))
+        dialog.exec()
 
     # ═══════════════════════════════════════════════════════
     # 多频分析
@@ -86,28 +65,9 @@ class AnalysisMixin:
     def _on_multifreq_done(self, result):
         """多频分析完成 → 弹窗显示结果"""
         self.statusbar.hide_progress()
-        channel_summary = result.get("channel_summary")
-        freq_comparison = result.get("freq_comparison")
-        channels = result.get("channels", [])
-
-        lines = [f"═══ {T('multifreq_title')} ═══\n"]
-        lines.append(f"{T('msg_multifreq_channels', n=len(channels))}\n")
-
-        # 通道摘要
-        if channel_summary is not None and not channel_summary.empty:
-            lines.append(f"── {T('msg_channel_info')} ──")
-            for _, row in channel_summary.iterrows():
-                freq_mhz = row.get("frequency_Hz", 0) / 1e6 if row.get("frequency_Hz") else 0
-                lines.append(f"  {row['channel']}: {freq_mhz:.1f} MHz, {row.get('n_pings', 0)} pings")
-
-        # 频率对比
-        if freq_comparison is not None and not freq_comparison.empty:
-            lines.append(f"\n── {T('msg_freq_comparison')} ──")
-            for _, row in freq_comparison.iterrows():
-                freq_mhz = row.get("frequency_Hz", 0) / 1e6 if row.get("frequency_Hz") else 0
-                lines.append(f"  {row['channel']}: mean_abc={row.get('mean_abc', 0):.4f}")
-
-        QMessageBox.information(self, T("msg_multifreq_title"), "\n".join(lines))
+        dialog = MultifreqDialog(self)
+        dialog.load_results(result["channel_summary"], result.get("freq_comparison"))
+        dialog.exec()
 
     # ═══════════════════════════════════════════════════════
     # 单体目标检测

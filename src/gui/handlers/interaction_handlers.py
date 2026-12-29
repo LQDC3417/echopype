@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from src.gui.i18n import T
+from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from src.core.utils import squeeze_sv
@@ -22,38 +23,55 @@ class InteractionMixin:
         self._current_mode = mode
         self.statusbar.set_status(T("msg_mode", mode=mode.name))
 
-    def _update_depth_at_cursor(self, ping: float, sample: float):
-        """将 sample index 转为实际深度(m)并更新状态栏（含 ping 时间戳）"""
-        if self._ds_Sv is None:
+    def _on_canvas_data_changed(self):
+        self._show_workspace_view()
+        self.nav_bar.set_thumbnail(self.echogram.get_data())
+        ds = self._ds_Sv
+        if ds is None:
             return
-        # 时间戳：ping index → ping_time（参照 Echoview 状态栏）
-        try:
-            pt = self._ds_Sv["ping_time"].values
-            pidx = round(ping)
-            if 0 <= pidx < len(pt):
-                self.statusbar.set_ping_time(pt[pidx])
-            else:
-                self.statusbar.set_ping_time(None)
-        except Exception:
-            self.statusbar.set_ping_time(None)
-        if "echo_range" in self._ds_Sv:
-            er = self._ds_Sv["echo_range"]
-            if "channel" in er.dims:
-                er = er.isel(channel=0)
-            pidx = round(ping)
-            if not 0 <= pidx < self._ds_Sv.sizes["ping_time"]:
-                self.statusbar.set_depth_info(float('nan'))
-                return
-            if "ping_time" in er.dims:
-                er = er.isel(ping_time=pidx)
-            er_vals = er.values
-            idx = round(sample)
-            if 0 <= idx < len(er_vals):
-                self.statusbar.set_depth_info(float(er_vals[idx]))
-            else:
-                self.statusbar.set_depth_info(float('nan'))
-        else:
-            self.statusbar.set_depth_info(float('nan'))
+        if "depth" in ds or "echo_range" in ds:
+            self.plot_card.set_depth_coordinates(ds)
+        combo = self.property_panel.processing.combo_channel
+        idx = combo.findData(self._current_channel)
+        self.plot_card.set_title_channel(combo.itemText(idx) if idx >= 0 else self._current_channel)
+
+    def _on_sv_variable_switched(self, key):
+        if key in self._variable_cache:
+            self.variable_list.setCurrentRow(1 if key == "Sv_corrected" else 0)
+
+    def _update_depth_at_cursor(self, ping: float, sample: float):
+        """按当前 ping 读取物理坐标，避免在每次移动时加载整个二维剖面。"""
+        ds = self._ds_Sv
+        pidx, idx = round(ping), round(sample)
+        depth, timestamp = float("nan"), None
+        if ds is not None and 0 <= pidx < ds.sizes["ping_time"]:
+            timestamp = ds["ping_time"].values[pidx]
+            coord = ds.get("depth", ds.get("echo_range"))
+            if coord is not None:
+                if "channel" in coord.dims:
+                    coord = coord.isel(channel=0)
+                if "ping_time" in coord.dims:
+                    coord = coord.isel(ping_time=pidx)
+                if 0 <= idx < coord.size:
+                    depth = float(coord.values[idx])
+        self.statusbar.set_ping_time(timestamp)
+        self.statusbar.set_depth_info(depth)
+        return depth
+
+    def _on_probe_moved(self, ping, sample):
+        depth = self._update_depth_at_cursor(ping, sample)
+        ds = self._ds_Sv
+        pidx = round(ping)
+        lat = lon = None
+        if ds is not None and "latitude" in ds and "longitude" in ds:
+            coords = [ds[key] for key in ("latitude", "longitude")]
+            if all(c.dims == ("ping_time",) and 0 <= pidx < c.size for c in coords):
+                values = [float(c.values[pidx]) for c in coords]
+                if np.isfinite(values).all():
+                    lat, lon = values
+        self.statusbar.set_gps_info(lat, lon)
+        gps = self.statusbar.lbl_gps.text() if lat is not None else "--"
+        self.plot_card.probe.update_probe(pidx, depth, gps_text=gps)
 
     def _on_region_selected(self, x1, y1, x2, y2):
         if self._current_mode == MouseMode.SELECT_NOISE:
@@ -137,6 +155,11 @@ class InteractionMixin:
         key = self._display_to_key.get(display_name, display_name)
         data = self._variable_cache.get(key)
         if data is not None:
+            if hasattr(self, "plot_card"):
+                corrected = key == "Sv_corrected"
+                with QSignalBlocker(self.variable_list):
+                    self.variable_list.setCurrentRow(1 if corrected else 0)
+                self.plot_card.set_sv_variable(corrected)
             self.echogram.set_data(data)
             self._set_canvas_has_data(True)
 
@@ -298,6 +321,7 @@ class InteractionMixin:
         self.echogram.set_school_mask(None)
         self._save_file_state()
         self.statusbar.set_status(T("msg_schools_cleared"))
+        self._refresh_workbench()
 
     # ═══════════════════════════════════════════════════════
     # 导出

@@ -36,28 +36,24 @@ def test_pyinstaller_spec_packages_gui_svg_assets():
 
 def test_workbench_toolbar_labels_project_actions(qapp):
     """项目操作应使用图标加文字，画布工具仍保持紧凑图标形式。"""
-    from src.gui.toolbars import EchogramToolBar, StandardToolBar
+    from src.gui.toolbars import EchogramToolBar, MainToolBar, StandardToolBar
 
-    standard = StandardToolBar()
-    echogram = EchogramToolBar()
+    assert StandardToolBar is EchogramToolBar is MainToolBar
+    bar = MainToolBar()
     try:
-        assert standard.toolButtonStyle() == Qt.ToolButtonTextBesideIcon
-        assert echogram.toolButtonStyle() == Qt.ToolButtonIconOnly
-        assert [action.text() for action in standard.actions() if not action.isSeparator()] == [
-            "导入数据",
-            "打开项目",
-            "导出",
-        ]
-        assert all(not action.icon().isNull() for action in standard.actions() if not action.isSeparator())
-        assert not echogram.pan_button.icon().isNull()
-        assert echogram.pan_button.text() == ""
-        action_texts = [action.text() for action in echogram.actions()]
-        assert "< 上一个" not in action_texts
-        assert "下一个 >" not in action_texts
-        assert sum(action.isSeparator() for action in echogram.actions()) == 2
+        assert bar.toolButtonStyle() == Qt.ToolButtonTextBesideIcon
+        actions = {action.text(): action for action in bar.actions() if action.text()}
+        for text in ("导入 Raw", "打开项目", "全部运行", "导出"):
+            assert not actions[text].icon().isNull()
+            assert bar.widgetForAction(actions[text]).toolButtonStyle() == Qt.ToolButtonTextBesideIcon
+        assert not bar.pan_button.icon().isNull()
+        assert bar.pan_button.text() == ""
+        assert bar.widgetForAction(bar.draw_line_action).toolButtonStyle() == Qt.ToolButtonIconOnly
+        assert "< 上一个" not in actions
+        assert "下一个 >" not in actions
+        assert sum(action.isSeparator() for action in bar.actions()) == 4
     finally:
-        standard.close()
-        echogram.close()
+        bar.close()
 
 
 def test_property_panel_exposes_reference_ordered_accordion(qapp):

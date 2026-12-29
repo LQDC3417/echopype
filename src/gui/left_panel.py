@@ -121,6 +121,14 @@ class LeftPanel(QWidget):
         self.variable_list.setObjectName("layerTree")
         self.variable_list.setMinimumHeight(72)
         self.variable_list.variable_selected.connect(self.variable_selected)
+        hint = self.lbl_empty_hint = QLabel(T("var_empty_hint"))
+        hint.setObjectName("emptyHint")
+        hint.setWordWrap(True)
+        var_layout.addWidget(hint)
+        model = self.variable_list.model()
+        model.rowsInserted.connect(self._update_empty_hint)
+        model.rowsRemoved.connect(self._update_empty_hint)
+        model.modelReset.connect(self._update_empty_hint)
         var_layout.addWidget(self.variable_list)
         var_group.setLayout(var_layout)
         layout.addWidget(var_group, 1)
@@ -145,6 +153,9 @@ class LeftPanel(QWidget):
         scroll.setWidget(container)
         main_layout.addWidget(scroll)
         self.update_survey()
+
+    def _update_empty_hint(self):
+        self.lbl_empty_hint.setVisible(self.variable_list.count() == 0)
 
     def update_survey(
         self, raw_files=(), config=None, has_data=False, busy=False,

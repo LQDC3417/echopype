@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QLabel,
     QMenu,
     QPushButton,
     QTableWidget,
@@ -122,6 +123,9 @@ class RegionBrowserWidget(QWidget):
         nav.addWidget(self.btn_prev)
         nav.addWidget(self.btn_next)
         nav.addStretch()
+        self.lbl_count = QLabel(T("region_count_fmt", n=0))
+        self.lbl_count.setObjectName("regionCount")
+        nav.addWidget(self.lbl_count)
         layout.addLayout(nav)
 
         self.table = RegionTableWidget()
@@ -130,6 +134,12 @@ class RegionBrowserWidget(QWidget):
         self.table.region_export.connect(self.region_export)
         self.table.region_added.connect(self.region_added)
         layout.addWidget(self.table, 1)
+
+        self.table.model().rowsInserted.connect(self._update_count)
+        self.table.model().rowsRemoved.connect(self._update_count)
+
+    def _update_count(self):
+        self.lbl_count.setText(T("region_count_fmt", n=self.table.rowCount()))
 
     def _select_prev(self):
         """选中上一个区域行"""
