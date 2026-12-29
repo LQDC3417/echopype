@@ -252,6 +252,8 @@ class ProcessingTab(QWidget):
         self.bottom_layout.addRow(T("bottom_method"), self.combo_bottom_method)
 
         self.combo_bottom_source = QComboBox()
+        self.combo_bottom_source.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_bottom_source.setMinimumContentsLength(12)
         self.combo_bottom_source.addItem(T("bottom_source_corrected"), "Sv_corrected")
         self.combo_bottom_source.addItem(T("bottom_source_raw"), "Sv")
         self.bottom_layout.addRow(T("bottom_source"), self.combo_bottom_source)
