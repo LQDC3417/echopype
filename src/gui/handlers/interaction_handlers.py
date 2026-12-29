@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from src.gui.i18n import T
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from src.core.utils import squeeze_sv
@@ -23,14 +23,81 @@ class InteractionMixin:
         self._current_mode = mode
         self.statusbar.set_status(T("msg_mode", mode=mode.name))
 
+    def _set_split_vertical(self, vertical):
+        self.echogram_splitter.setOrientation(Qt.Vertical if vertical else Qt.Horizontal)
+        self.echogram_splitter.setSizes([550, 450] if vertical else [500, 500])
+
+    def _set_sed_visible(self, visible):
+        self.echogram.set_linked_crosshair()
+        self.sed_echogram.set_linked_crosshair()
+        self.sed_echogram._update_hover(None)
+        # 隐藏期间 TS 的像素尺寸和视口可能过时，首次布局不能反向覆盖 Sv。
+        self._syncing_dual_view = True
+        try:
+            self.sed_plot_card.setVisible(visible)
+            self._set_canvas_has_data(not self.plot_card.isHidden())
+            if visible:
+                self._set_split_vertical(self._act_vertical.isChecked())
+                self._sync_sed_lines()
+                self._align_legends()
+                self.sed_echogram.set_view_state(*self.echogram.get_view_state())
+            else:
+                self.echogram._layout_legend()
+                self.echogram._resize_view()
+        finally:
+            self._syncing_dual_view = False
+
+    def _set_sed_targets(self, targets):
+        self.sed_echogram.set_single_targets(targets)
+        if targets is not None and not targets.empty:
+            self._act_sed.setChecked(True)
+
+    def _sync_sed_lines(self):
+        if self.sed_plot_card.isHidden():
+            return
+        sv = self.echogram
+        lines = sv.get_lines()
+        if not sv._overlay_visibility["bottom"]:
+            lines.pop("bottom", None)
+        self.sed_echogram.set_lines(lines, sv._named_line_colors)
+
+    def _align_legends(self):
+        # 小数刻度或中英文标签宽度不同，上下分屏时仍要让 ping 列逐像素对齐。
+        sv, ts = self.echogram, self.sed_echogram
+        if self.echogram_splitter.orientation() != Qt.Vertical or sv.legend.width() == ts.legend.width():
+            return
+        width = max(r.legend.preferred_width(r.height()) for r in (sv, ts))
+        for r in (sv, ts):
+            if r.legend.width() != width:
+                r._layout_legend(width)
+                r._resize_view()
+
+    def _sync_dual_view(self, source, peer):
+        if self._syncing_dual_view or self.sed_plot_card.isHidden():
+            return
+        self._syncing_dual_view = True
+        try:
+            self._align_legends()
+            peer.set_view_state(*source.get_view_state())
+        finally:
+            self._syncing_dual_view = False
+
+    def _link_cursor(self, peer, ping, sample):
+        if not self.sed_plot_card.isHidden() and not self._syncing_dual_view:
+            peer.set_linked_crosshair(ping, sample)
+
     def _on_canvas_data_changed(self):
         self._show_workspace_view()
         self.nav_bar.set_thumbnail(self.echogram.get_data())
+        self.sed_echogram.set_data_shape(*self.echogram.get_data().shape)
         ds = self._ds_Sv
+        coord = ds.get("depth", ds.get("echo_range")) if ds is not None else None
+        if coord is not None:
+            self.plot_card.set_depth_coordinates(ds)
+        self.sed_echogram.set_depth_coordinates(coord)
+        self.sed_plot_card.depth_ruler.set_profile(self.plot_card.depth_ruler._profile)
         if ds is None:
             return
-        if "depth" in ds or "echo_range" in ds:
-            self.plot_card.set_depth_coordinates(ds)
         combo = self.property_panel.processing.combo_channel
         idx = combo.findData(self._current_channel)
         self.plot_card.set_title_channel(combo.itemText(idx) if idx >= 0 else self._current_channel)

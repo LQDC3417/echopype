@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QDockWidget,
     QApplication,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSplitter,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -25,10 +26,11 @@ from src.gui.region_panel import RegionBrowserWidget
 from src.gui.stats_dialog import StatsDialog
 from src.gui.status_bar import MainStatusBar
 from src.gui.toolbars import MainToolBar, MouseMode
-from src.gui.plot_card import EchogramPlotCard
+from src.gui.plot_card import EchogramPlotCard, SedEchogramPlotCard
 from src.gui.empty_state import EmptyStateWidget
 from src.gui.workers import MergeFilesWorker
 from src.viz.opengl_renderer import EchogramRenderer
+from src.viz.sed_echogram import SedEchogramRenderer
 from src.core.lines import LineManager
 from src.core.region import AnalysisRegion
 
@@ -289,6 +291,17 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         vm = mb.addMenu(T("menu_view"))
         vm.addAction(self._act(T("reset_view"), self._reset_view))
         vm.addAction(self._act(T("fit_view"), self._fit_view))
+        self._act_sed = self._checkable(T("sed_view"), False)
+        self._act_sed.toggled.connect(self._set_sed_visible)
+        vm.addAction(self._act_sed)
+        self._split_group = QActionGroup(self)
+        self._act_vertical = self._checkable(T("sed_vertical"))
+        self._act_horizontal = self._checkable(T("sed_horizontal"), False)
+        for action in (self._act_vertical, self._act_horizontal):
+            self._split_group.addAction(action)
+            vm.addAction(action)
+        self._act_vertical.toggled.connect(self._set_split_vertical)
+        vm.addSeparator()
         self._act_focus_echogram = self._checkable(T("view_focus_echogram"), False)
         self._act_focus_echogram.setShortcut(QKeySequence("Ctrl+Shift+F"))
         self._act_focus_echogram.setToolTip(f"{T('view_focus_echogram')} (Ctrl+Shift+F)")
@@ -601,7 +614,16 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         central_layout.setSpacing(0)
         self.view_tabs.tabBar().hide()
         self.plot_card = EchogramPlotCard(self.echogram, probe_reader=self._on_probe_moved)
-        central_layout.addWidget(self.plot_card, 1)
+        self._syncing_dual_view = False
+        self.sed_echogram = SedEchogramRenderer()
+        self.sed_plot_card = SedEchogramPlotCard(self.sed_echogram)
+        self.sed_plot_card.close_requested.connect(lambda: self._act_sed.setChecked(False))
+        self.echogram_splitter = QSplitter(Qt.Vertical)
+        self.echogram_splitter.setChildrenCollapsible(False)
+        self.echogram_splitter.addWidget(self.plot_card)
+        self.echogram_splitter.addWidget(self.sed_plot_card)
+        self.sed_plot_card.hide()
+        central_layout.addWidget(self.echogram_splitter, 1)
         self._canvas_empty = EmptyStateWidget()
         self._canvas_empty.import_clicked.connect(self._new_project)
         self._canvas_empty.open_project_clicked.connect(self._open_project)
@@ -666,7 +688,8 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self._set_canvas_has_data(True)
 
     def _set_canvas_has_data(self, has_data: bool) -> None:
-        self._canvas_empty.setVisible(not has_data)
+        self._canvas_empty.setVisible(not has_data and not self._act_sed.isChecked())
+        self.echogram_splitter.setVisible(has_data or self._act_sed.isChecked())
         self.plot_card.setVisible(has_data)
         self.nav_bar.setVisible(has_data)
 
@@ -720,6 +743,17 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.echo_toolbar.colormap_changed.connect(self._on_toolbar_colormap_changed)
         self.plot_card.variable_switched.connect(self._on_sv_variable_switched)
         self.echogram.data_changed.connect(self._on_canvas_data_changed)
+        self.echogram.targets_changed.connect(self._set_sed_targets)
+        self.echogram.lines_changed.connect(self._sync_sed_lines)
+        for source, peer in ((self.echogram, self.sed_echogram),
+                             (self.sed_echogram, self.echogram)):
+            source.zoom_changed.connect(
+                lambda x, y, src=source, dst=peer: self._sync_dual_view(src, dst)
+            )
+            source.cursor_data_moved.connect(
+                lambda ping, sample, dst=peer: self._link_cursor(dst, ping, sample)
+            )
+            source.cursor_left.connect(peer.set_linked_crosshair)
 
         # Echogram 工具栏
         self.echo_toolbar.mode_changed.connect(self._on_mode_changed)

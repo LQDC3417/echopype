@@ -14,12 +14,14 @@ class ColorLegend(QWidget):
     BAR_RIGHT = 28
     LABEL_X = BAR_RIGHT + 11
 
-    def __init__(self, renderer):
+    def __init__(self, renderer, unit_label=HEADER):
         super().__init__(renderer)
         self.renderer = renderer
+        self.unit_label = unit_label
+        self._prefix = "sed_legend" if unit_label == "TS (dB)" else "legend"
         language_events.changed.connect(self.refresh_layout)
-        self.setAccessibleName(T("legend_title"))
-        self.setToolTip(T("legend_hint"))
+        self.setAccessibleName(T(self._prefix + "_title"))
+        self.setToolTip(T(self._prefix + "_hint"))
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -29,8 +31,8 @@ class ColorLegend(QWidget):
     def refresh_layout(self):
         if not hasattr(self.renderer, "legend"):
             return
-        self.setAccessibleName(T("legend_title"))
-        self.setToolTip(T("legend_hint"))
+        self.setAccessibleName(T(self._prefix + "_title"))
+        self.setToolTip(T(self._prefix + "_hint"))
         self.renderer._layout_legend()
         self.renderer._resize_view()
         self.renderer.update()
@@ -60,7 +62,7 @@ class ColorLegend(QWidget):
         metrics = self.fontMetrics()
         ticks = self._ticks(self.height() if height is None else height)
         labels = [label for _, label in ticks] or [f"{self.renderer._vmin:g}", f"{self.renderer._vmax:g}"]
-        return 12 + max(10 + metrics.horizontalAdvance(self.HEADER),
+        return 12 + max(10 + metrics.horizontalAdvance(self.unit_label),
                         28 + metrics.horizontalAdvance(T("legend_no_data")),
                         self.LABEL_X + max(map(metrics.horizontalAdvance, labels)))
 
@@ -82,7 +84,7 @@ class ColorLegend(QWidget):
             header, footer, ticks = self._text_layout()
             align = Qt.AlignLeft | Qt.AlignVCenter
             painter.setPen(QColor(CHROME_COLORS["text"]))
-            painter.drawText(header, align, self.HEADER)
+            painter.drawText(header, align, self.unit_label)
             if not ticks:
                 return
             top, bottom = ticks[0][0].center().y(), ticks[-1][0].center().y()

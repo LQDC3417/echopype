@@ -130,8 +130,8 @@ class PingRulerWidget(QWidget):
         painter.end()
 
 
-class ProbeOverlayCard(QWidget):
-    """鼠标穿透的四行浮卡，狭窄时由状态栏承担读数。"""
+class ProbeCard(QWidget):
+    """鼠标穿透的读数浮卡，狭窄时由状态栏承担读数。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -147,12 +147,6 @@ class ProbeOverlayCard(QWidget):
         layout.setContentsMargins(11, 6, 10, 6)
         layout.setHorizontalSpacing(8)
         layout.setVerticalSpacing(3)
-        self._corrected = False
-        self._lbl_ping_cap, self.lbl_ping = self._row(layout, 0)
-        self._lbl_depth_cap, self.lbl_depth = self._row(layout, 1)
-        self._lbl_sv_cap, self.lbl_sv = self._row(layout, 2)
-        self._lbl_gps_cap, self.lbl_gps = self._row(layout, 3)
-        self.retranslate_ui()
 
     def _row(self, layout, row):
         label = QLabel(self)
@@ -163,6 +157,47 @@ class ProbeOverlayCard(QWidget):
         layout.addWidget(label, row, 0)
         layout.addWidget(value, row, 1)
         return label, value
+
+    def place(self, pos):
+        if pos is None:
+            self.hide()
+            return
+        bounds = self.parentWidget()._plot_rect().adjusted(12, 12, -12, -12)
+        # GPS 和深度可能在本次移动中改变列宽，先刷新布局再判断翻转方向。
+        self.layout().activate()
+        size = self.sizeHint()
+        if size.width() > bounds.width() or size.height() > bounds.height():
+            self.hide()
+            self.setGeometry(QRect())
+            return
+
+        def position(cursor, length, low, high):
+            start = cursor + 14
+            if start + length - 1 > high:
+                start = cursor - length - 14
+            return max(low, min(start, high - length + 1))
+
+        x = position(pos.x(), size.width(), bounds.left(), bounds.right())
+        y = position(pos.y(), size.height(), bounds.top(), bounds.bottom())
+        rect = QRect(x, y, size.width(), size.height())
+        if rect.contains(pos):
+            self.hide()
+            return
+        self.setGeometry(rect)
+        self.show()
+        self.raise_()
+
+
+class ProbeOverlayCard(ProbeCard):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = self.layout()
+        self._corrected = False
+        self._lbl_ping_cap, self.lbl_ping = self._row(layout, 0)
+        self._lbl_depth_cap, self.lbl_depth = self._row(layout, 1)
+        self._lbl_sv_cap, self.lbl_sv = self._row(layout, 2)
+        self._lbl_gps_cap, self.lbl_gps = self._row(layout, 3)
+        self.retranslate_ui()
 
     def set_sv_label(self, corrected: bool):
         self._corrected = corrected
@@ -191,7 +226,52 @@ class ProbeOverlayCard(QWidget):
         self._lbl_gps_cap.setText(T("probe_gps"))
 
 
-class EchogramPlotCard(QWidget):
+class BasePlotCard(QWidget):
+    """共用图框和标尺，确保两种声图使用相同的边距。"""
+
+    def _add_canvas(self, outer):
+        # ── 图区：深度标尺 + 声学图 ──
+        body = QWidget(self)
+        grid = QGridLayout(body)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(0)
+        self.depth_ruler = DepthRulerWidget(body)
+        grid.addWidget(self.depth_ruler, 0, 0)
+        # 声学图外再套一层细轴框，帧线与两条标尺齐平
+        self.echogram_frame = QFrame(body)
+        self.echogram_frame.setObjectName("echogramFrame")
+        frame_layout = QVBoxLayout(self.echogram_frame)
+        frame_layout.setContentsMargins(0, 0, 0, 0)
+        frame_layout.setSpacing(0)
+        frame_layout.addWidget(self._echogram)
+        grid.addWidget(self.echogram_frame, 0, 1)
+        # 底部标尺左侧留出深度标尺宽度，保证 ping 刻度与图像对齐
+        self.ping_ruler = PingRulerWidget(body)
+        grid.addWidget(self.ping_ruler, 1, 1)
+        grid.setColumnStretch(1, 1)
+        grid.setRowStretch(0, 1)
+        outer.addWidget(body, 1)
+
+        self._echogram.zoom_changed.connect(self.sync_from_renderer)
+        self.sync_from_renderer()
+
+    def sync_from_renderer(self):
+        renderer = self._echogram
+        height = max(1, renderer._plot_rect().height())
+        top = renderer._offset_y / height
+        self.depth_ruler.set_data_band(top, top + renderer._zoom_y * renderer._n_samples / height)
+        self.ping_ruler.legend_width = renderer.legend.width()
+        bar = renderer.vertical_scrollbar
+        self.ping_ruler.scrollbar_width = 0 if bar.isHidden() else bar.width()
+        self.ping_ruler.set_ping_count(renderer.get_ping_count())
+        self.ping_ruler.set_view_ratio(*renderer.get_view_ratio())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.sync_from_renderer()
+
+
+class EchogramPlotCard(BasePlotCard):
     """声学图卡片：标题 + 左侧深度标尺 + 图 + 底部 ping 标尺 + 探针浮卡。"""
 
     variable_switched = Signal(str)
@@ -243,36 +323,13 @@ class EchogramPlotCard(QWidget):
         header_layout.addWidget(segment)
         outer.addWidget(header)
 
-        # ── 图区：深度标尺 + 声学图 ──
-        body = QWidget(self)
-        grid = QGridLayout(body)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(0)
-        self.depth_ruler = DepthRulerWidget(body)
-        grid.addWidget(self.depth_ruler, 0, 0)
-        # 声学图外再套一层细轴框，帧线与两条标尺齐平
-        self.echogram_frame = QFrame(body)
-        self.echogram_frame.setObjectName("echogramFrame")
-        frame_layout = QVBoxLayout(self.echogram_frame)
-        frame_layout.setContentsMargins(0, 0, 0, 0)
-        frame_layout.setSpacing(0)
-        frame_layout.addWidget(self._echogram)
-        grid.addWidget(self.echogram_frame, 0, 1)
-        # 底部标尺左侧留出深度标尺宽度，保证 ping 刻度与图像对齐
-        self.ping_ruler = PingRulerWidget(body)
-        grid.addWidget(self.ping_ruler, 1, 1)
-        grid.setColumnStretch(1, 1)
-        grid.setRowStretch(0, 1)
-        outer.addWidget(body, 1)
-
+        self._add_canvas(outer)
         self.probe = ProbeOverlayCard(self._echogram)
         # 主窗口提供逐 ping 的物理深度和 GPS；独立画布回退到标尺剖面。
         echogram.mouse_moved.connect(probe_reader or self._read_profile)
         echogram.sv_at_cursor.connect(lambda x, y, sv: self.probe.set_sv(sv))
-        echogram.hover_changed.connect(self._place_probe)
-        echogram.zoom_changed.connect(self.sync_from_renderer)
+        echogram.hover_changed.connect(self.probe.place)
         echogram.data_changed.connect(self._reset_profile)
-        self.sync_from_renderer()
 
     # ── 数据同步 ────────────────────────────────────────────
 
@@ -310,55 +367,11 @@ class EchogramPlotCard(QWidget):
     def set_depth_range(self, max_depth: float):
         self.depth_ruler.set_profile(np.linspace(0, max_depth, self._echogram._n_samples))
 
-    def sync_from_renderer(self):
-        renderer = self._echogram
-        height = max(1, renderer._plot_rect().height())
-        top = renderer._offset_y / height
-        self.depth_ruler.set_data_band(top, top + renderer._zoom_y * renderer._n_samples / height)
-        self.ping_ruler.legend_width = renderer.legend.width()
-        bar = renderer.vertical_scrollbar
-        self.ping_ruler.scrollbar_width = 0 if bar.isHidden() else bar.width()
-        self.ping_ruler.set_ping_count(renderer.get_ping_count())
-        self.ping_ruler.set_view_ratio(*renderer.get_view_ratio())
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.sync_from_renderer()
-
     def _read_profile(self, ping, sample):
         profile = self.depth_ruler._profile
         idx = round(sample)
         depth = profile[idx] if profile is not None and 0 <= idx < len(profile) else np.nan
         self.probe.update_probe(round(ping), depth)
-
-    def _place_probe(self, pos):
-        if pos is None:
-            self.probe.hide()
-            return
-        bounds = self._echogram._plot_rect().adjusted(12, 12, -12, -12)
-        # GPS 和深度可能在本次移动中改变列宽，先刷新布局再判断翻转方向。
-        self.probe.layout().activate()
-        size = self.probe.sizeHint()
-        if size.width() > bounds.width() or size.height() > bounds.height():
-            self.probe.hide()
-            self.probe.setGeometry(QRect())
-            return
-
-        def position(cursor, length, low, high):
-            start = cursor + 14
-            if start + length - 1 > high:
-                start = cursor - length - 14
-            return max(low, min(start, high - length + 1))
-
-        x = position(pos.x(), size.width(), bounds.left(), bounds.right())
-        y = position(pos.y(), size.height(), bounds.top(), bounds.bottom())
-        rect = QRect(x, y, size.width(), size.height())
-        if rect.contains(pos):
-            self.probe.hide()
-            return
-        self.probe.setGeometry(rect)
-        self.probe.show()
-        self.probe.raise_()
 
     def retranslate_ui(self):
         self.lbl_title.setText(T("plot_title_default"))
@@ -366,3 +379,60 @@ class EchogramPlotCard(QWidget):
         self.btn_sv_clean.setText(T("display_sv_corrected"))
         self.set_analysis_region(self._analysis_surface_m)
         self.probe.retranslate_ui()
+
+
+class SedEchogramPlotCard(BasePlotCard):
+    """单体目标声图，与 Sv 共用标尺样式，独立调整 TS 范围。"""
+
+    close_requested = Signal()
+
+    def __init__(self, echogram, parent=None):
+        super().__init__(parent)
+        self.setObjectName("plotCard")
+        self._echogram = echogram
+        self.probe = echogram.probe
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(1, 1, 1, 1)
+        outer.setSpacing(0)
+        header = QHBoxLayout()
+        header.setContentsMargins(12, 6, 12, 6)
+        header.setSpacing(8)
+        title = QLabel(T("sed_title"))
+        title.setObjectName("plotTitle")
+        header.addWidget(title)
+        self.count_badge = QLabel(T("sed_count", n=0))
+        self.count_badge.setObjectName("analysisRegionBadge")
+        header.addWidget(self.count_badge)
+        header.addStretch()
+        controls = QFrame()
+        controls.setObjectName("varSegmented")
+        row = QHBoxLayout(controls)
+        row.setContentsMargins(2, 1, 2, 1)
+        row.setSpacing(1)
+        self.scale_button = QToolButton()
+        self.scale_button.setText(T("sed_legend_title"))
+        self.scale_button.clicked.connect(self._show_scale)
+        row.addWidget(self.scale_button)
+        self.close_button = QToolButton()
+        self.close_button.setText("×")
+        self.close_button.setToolTip(T("sed_close"))
+        self.close_button.setAccessibleName(T("sed_close"))
+        self.close_button.clicked.connect(self.close_requested)
+        row.addWidget(self.close_button)
+        header.addWidget(controls)
+        outer.addLayout(header)
+        self._add_canvas(outer)
+        echogram.display_settings_requested.connect(self._show_scale)
+        echogram.count_changed.connect(self._set_count)
+
+    def _set_count(self, count):
+        self.count_badge.setText(T("sed_count", n=count))
+
+    def _show_scale(self):
+        from src.gui.display_settings_dialog import DisplaySettingsDialog
+
+        r = self._echogram
+        dialog = DisplaySettingsDialog(r._cmap_name, r._vmin, r._vmax, self, unit="TS")
+        dialog.settings_applied.connect(r.set_colormap)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.show()

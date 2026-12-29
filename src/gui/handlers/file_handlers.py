@@ -300,12 +300,14 @@ class FileMixin:
         variable = "Sv_corrected" if "Sv_corrected" in self._ds_Sv else "Sv"
         sv = squeeze_sv(self._ds_Sv[variable].values)
         self._update_variable_list(self._ds_Sv, squeeze_sv(self._ds_Sv["Sv"].values))
-        if old_channel != channel_id:
+        if old_channel != channel_id or force_restore:
             self.echogram.clear_grid_overlay()
             self.echogram.clear_single_targets()
             if hasattr(self.echogram, "clear_line_history"):
                 self.echogram.clear_line_history()
         self.echogram.set_data(sv)
+        if switching_state and self._real_sed_df is not None:
+            self.echogram.set_single_targets(self._real_sed_df)
         self._set_canvas_has_data(True)
         self.echogram.set_bottom_line(self._bottom_line)
         self.echogram.set_noise_mask(self._noise_mask_manual)
@@ -378,6 +380,10 @@ class FileMixin:
                 self.echogram.clear_grid_overlay()
             if hasattr(self.echogram, "clear_single_targets"):
                 self.echogram.clear_single_targets()
+        if hasattr(self, "sed_echogram"):
+            self._act_sed.setChecked(False)
+            self.sed_echogram.set_data_shape(0, 0)
+            self.sed_plot_card.depth_ruler.set_profile([])
         if hasattr(self, "_set_overlay_actions_enabled"):
             self._set_overlay_actions_enabled(False)
         if hasattr(self, "echogram") and hasattr(self.echogram, "set_lines"):

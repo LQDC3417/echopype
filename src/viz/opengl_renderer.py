@@ -69,18 +69,18 @@ from OpenGL.GL import (
     glViewport,
 )
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QWheelEvent
+from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
-from PySide6.QtWidgets import QMenu, QScrollBar, QToolTip
+from PySide6.QtWidgets import QMenu, QToolTip
 
 from src.gui.toolbars import MouseMode
-from src.viz.color_legend import ColorLegend
+from src.viz.echogram_viewport import EchogramViewport
 
 logger = logging.getLogger(__name__)
 
 
-class EchogramRenderer(QOpenGLWidget):
+class EchogramRenderer(EchogramViewport, QOpenGLWidget):
     """OpenGL Echogram 渲染器"""
 
     hover_changed = Signal(object)  # 图区内的局部坐标，离开图区为 None
@@ -106,7 +106,10 @@ class EchogramRenderer(QOpenGLWidget):
     data_changed = Signal()
     zoom_changed = Signal(float, float)  # 相对于全图的 X/Y 倍率
 
-    _SCROLL_UNITS = 1_000_000
+    cursor_data_moved = Signal(float, float)
+    cursor_left = Signal()
+    lines_changed = Signal()
+    targets_changed = Signal(object)
     MAX_TEX_SIZE_FALLBACK = 16384  # GPU 查询失败时的保底值
 
     def __init__(self, parent=None):
@@ -184,12 +187,6 @@ class EchogramRenderer(QOpenGLWidget):
         self._downsample_x = 1
         self._downsample_y = 1
 
-        # 视口变换
-        self._offset_x = 0.0
-        self._offset_y = 0.0
-        self._zoom_x = 1.0
-        self._zoom_y = 1.0
-        self._view_size = None
         self._max_tex_size = self.MAX_TEX_SIZE_FALLBACK  # initializeGL 后更新为 GPU 真实值
 
         # 鼠标状态
@@ -199,30 +196,12 @@ class EchogramRenderer(QOpenGLWidget):
         self._select_start = None
         self._select_end = None
 
-        # 数据尺寸
-        self._n_pings = 0
-        self._n_samples = 0
-
         # 通道信息叠加
         self._channel_text = ""
         self._analysis_region_enabled = False
         self._file_seams = []
         self._show_overlay_text = True
-        self._hover_pos = None
-        self.legend = ColorLegend(self)
-        self.vertical_scrollbar = QScrollBar(Qt.Vertical, self)
-        self.vertical_scrollbar.setObjectName("echogramScroll")
-        self.vertical_scrollbar.setFixedWidth(12)
-        self.vertical_scrollbar.hide()
-        self.vertical_scrollbar.valueChanged.connect(self._scroll_vertical)
-        for child in (self.legend, self.vertical_scrollbar):
-            child.installEventFilter(self)
-        self._layout_legend()
-
-        # 启用鼠标追踪（用于悬停检测）
-        self.setMouseTracking(True)
-
-        # 右键菜单通过 contextMenuEvent 处理
+        self._init_viewport()
 
     def _emit_prev_page(self):
         self.file_page_requested.emit(-1)
@@ -271,6 +250,7 @@ class EchogramRenderer(QOpenGLWidget):
         else:
             self._bottom_line = np.asarray(bottom, dtype=np.float32).copy()
             self._named_lines["bottom"] = self._bottom_line.copy()
+        self.lines_changed.emit()
         self.update()
 
     def set_lines(
@@ -308,6 +288,7 @@ class EchogramRenderer(QOpenGLWidget):
                 if np.asarray(arr).ndim == 1 and len(arr) == len(self._named_lines[key])
             ])
         }
+        self.lines_changed.emit()
         self.update()
 
     def clear_line_history(self) -> None:
@@ -385,6 +366,7 @@ class EchogramRenderer(QOpenGLWidget):
         else:
             count = max(1, self._n_pings)
             self._named_lines["surface"] = np.full(count, depth_samples, dtype=np.float32)
+        self.lines_changed.emit()
         self.update()
 
     def set_school_mask(self, mask) -> None:
@@ -542,11 +524,13 @@ class EchogramRenderer(QOpenGLWidget):
                 pings = np.asarray(targets_df["ping_idx"].values, dtype=np.float32)
                 samples = np.asarray(targets_df["sample_idx"].values, dtype=np.float32)
             self._single_targets = np.column_stack([pings, samples])
+        self.targets_changed.emit(targets_df)
         self.update()
 
     def clear_single_targets(self) -> None:
         """清除单体目标标记"""
         self._single_targets = None
+        self.targets_changed.emit(None)
         self.update()
 
     def set_colormap(self, name: str = "viridis", vmin: float = -70.0, vmax: float = -20.0) -> None:
@@ -581,6 +565,8 @@ class EchogramRenderer(QOpenGLWidget):
         if overlay not in self._overlay_visibility:
             raise ValueError(f"unknown overlay: {overlay}")
         self._overlay_visibility[overlay] = bool(visible)
+        if overlay == "bottom":
+            self.lines_changed.emit()
         self.update()
 
     def set_analysis_region_enabled(self, enabled: bool) -> None:
@@ -600,37 +586,6 @@ class EchogramRenderer(QOpenGLWidget):
     def resizeGL(self, w: int, h: int) -> None:
         ratio = self.devicePixelRatioF()
         glViewport(0, 0, round(w * ratio), round(h * ratio))
-
-    def _plot_rect(self):
-        bar = self.vertical_scrollbar
-        inset = self.legend.width() + (0 if bar.isHidden() else bar.width())
-        return QRect(0, 0, max(1, self.width() - inset), max(1, self.height()))
-
-    def _layout_legend(self):
-        width = self.legend.preferred_width(self.height())
-        self.legend.setGeometry(max(1, self.width() - width), 0, width, self.height())
-        bar = self.vertical_scrollbar
-        bar.setGeometry(self.legend.x() - bar.width(), 0, bar.width(), self.height())
-
-    def resizeEvent(self, event):
-        self._layout_legend()
-        self._resize_view()
-        super().resizeEvent(event)
-
-    def _resize_view(self):
-        if self._n_pings and self._n_samples:
-            rect = self._plot_rect()
-            # 第一次显示时 Qt 的 oldSize 可能为 (-1, -1)，使用实际适配过的尺寸。
-            if self._view_size is None:
-                self._fit_to_view()
-                return
-            old_width, old_height = self._view_size
-            self._zoom_x *= rect.width() / max(1, old_width)
-            self._offset_x *= rect.width() / max(1, old_width)
-            self._zoom_y *= rect.height() / max(1, old_height)
-            self._offset_y *= rect.height() / max(1, old_height)
-            self._constrain_view()
-            self._emit_zoom()
 
     def set_show_overlay_text(self, enabled: bool) -> None:
         self._show_overlay_text = bool(enabled)
@@ -662,6 +617,7 @@ class EchogramRenderer(QOpenGLWidget):
                 self._draw_grid_labels(painter, labels)
             if self._show_overlay_text:
                 self._draw_overlay_text(painter)
+            self._draw_linked_crosshair(painter)
         finally:
             painter.end()
 
@@ -800,16 +756,6 @@ class EchogramRenderer(QOpenGLWidget):
         glDisable(GL_TEXTURE_2D)
 
     # ── 坐标转换 ──────────────────────────────────────────────
-
-    def _data_to_screen(self, ping_idx: float, sample_idx: float) -> tuple:
-        sx = self._offset_x + ping_idx * self._zoom_x
-        sy = self._offset_y + sample_idx * self._zoom_y
-        return sx, sy
-
-    def _screen_to_data(self, sx: float, sy: float) -> tuple:
-        px = (sx - self._offset_x) / self._zoom_x
-        py = (sy - self._offset_y) / self._zoom_y
-        return px, py
 
     def _get_sv_at(self, ping: int, sample: int) -> float:
         if self._sv_data is None:
@@ -1243,32 +1189,6 @@ class EchogramRenderer(QOpenGLWidget):
 
     # ── 鼠标交互 ──────────────────────────────────────────────
 
-    def wheelEvent(self, event: QWheelEvent) -> None:
-        pos = event.position()
-        if not self._n_pings or not self._n_samples or not self._plot_rect().contains(pos.toPoint()):
-            event.accept()
-            return
-        sx, sy = float(pos.x()), float(pos.y())
-        data_x, data_y = self._screen_to_data(sx, sy)
-        # 高精度滚轮按实际步长缩放，零增量不能被误判为缩小。
-        steps = event.angleDelta().y() / 120
-        if not steps:
-            steps = event.pixelDelta().y() / 120
-        if not steps:
-            event.accept()
-            return
-        factor = 1.05 ** max(-20, min(20, steps))
-        rect = self._plot_rect()
-        fit_x, fit_y = rect.width() / self._n_pings, rect.height() / self._n_samples
-        self._zoom_x = min(max(fit_x, self._zoom_x * factor), max(fit_x, 100.0))
-        self._zoom_y = min(max(fit_y, self._zoom_y * factor), max(fit_y, 100.0))
-        self._offset_x = sx - data_x * self._zoom_x
-        self._offset_y = sy - data_y * self._zoom_y
-        self._constrain_view()
-        self._emit_zoom()
-        self.update()
-        event.accept()
-
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if not self._plot_rect().contains(event.position().toPoint()):
             return
@@ -1307,26 +1227,14 @@ class EchogramRenderer(QOpenGLWidget):
             if self._hover_pos is not None:
                 self._hover_pos = None
                 self.hover_changed.emit(None)
+                self.cursor_left.emit()
             return
         self._hover_pos = pos
         x, y = self._screen_to_data(pos.x(), pos.y())
+        self.cursor_data_moved.emit(x, y)
         self.mouse_moved.emit(x, y)
         self.sv_at_cursor.emit(x, y, self._get_sv_at(round(x), round(y)))
         self.hover_changed.emit(pos.toPoint())
-
-    def enterEvent(self, event):
-        super().enterEvent(event)
-        self._update_hover(event.position())
-
-    def leaveEvent(self, event):
-        self._update_hover(None)
-        super().leaveEvent(event)
-
-    def eventFilter(self, watched, event):
-        # 进入子控件时父窗口不一定收到 Leave。
-        if event.type() == QEvent.Enter and watched in (self.legend, self.vertical_scrollbar):
-            self._update_hover(None)
-        return super().eventFilter(watched, event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         pos = event.position()
@@ -1580,6 +1488,7 @@ class EchogramRenderer(QOpenGLWidget):
             self._bottom_line = copied
         elif line_id == "surface" and len(copied):
             self._surface_line = float(copied[0])
+        self.lines_changed.emit()
 
     def _set_active_line_values(self, values: np.ndarray) -> None:
         self._set_line_values_by_id(self._active_line_id, values)
@@ -1736,73 +1645,6 @@ class EchogramRenderer(QOpenGLWidget):
 
     # ── 视图控制 ──────────────────────────────────────────────
 
-    def _fit_to_view(self) -> None:
-        if self._n_pings == 0 or self._n_samples == 0:
-            return
-        self.vertical_scrollbar.hide()
-        rect = self._plot_rect()
-        self._zoom_x = rect.width() / self._n_pings
-        self._zoom_y = rect.height() / self._n_samples
-        self._offset_x = self._offset_y = 0.0
-        self._emit_zoom()
-
-    def _constrain_view(self):
-        if not self._n_pings or not self._n_samples:
-            return
-        rect = self._plot_rect()
-        self._zoom_x = max(rect.width() / self._n_pings, self._zoom_x)
-        self._zoom_y = max(rect.height() / self._n_samples, self._zoom_y)
-        self._offset_x = min(0., max(rect.width() - self._n_pings * self._zoom_x, self._offset_x))
-        self._offset_y = min(0., max(rect.height() - self._n_samples * self._zoom_y, self._offset_y))
-
-    def _emit_zoom(self):
-        if self._n_pings and self._n_samples:
-            self._sync_vertical_scrollbar()
-            rect = self._plot_rect()
-            self._view_size = (rect.width(), rect.height())
-            self.zoom_changed.emit(self._zoom_x * self._n_pings / rect.width(),
-                                   self._zoom_y * self._n_samples / rect.height())
-
-            if self._hover_pos is not None:
-                self._update_hover(self._hover_pos)
-
-    def get_vertical_view_ratio(self) -> tuple[float, float]:
-        height = self._n_samples * self._zoom_y
-        # 抵消全图适配与窗口缩放乘除带来的浮点尾差。
-        if height <= self.height() + 1e-8:
-            return 0., 1.
-        return max(0., -self._offset_y / height), min(1., (self.height() - self._offset_y) / height)
-
-    def set_vertical_view_ratio(self, start: float, end: float) -> None:
-        """和横向导航一样，只平移到目标中心，不改变缩放。"""
-        if not self._n_samples:
-            return
-        self._offset_y = (self.height() - (start + end) * self._zoom_y * self._n_samples) / 2
-        self._constrain_view()
-        self._emit_zoom()
-        self.update()
-
-    def _sync_vertical_scrollbar(self):
-        bar = self.vertical_scrollbar
-        start, end = self.get_vertical_view_ratio()
-        hidden = (start, end) == (0., 1.)
-        if hidden != bar.isHidden():
-            bar.setHidden(hidden)
-            self._constrain_view()  # 收起滚动条后也要覆盖新增的画布宽度
-        page = max(1, round((end - start) * self._SCROLL_UNITS))
-        with QSignalBlocker(bar):
-            bar.setRange(0, self._SCROLL_UNITS - page)
-            bar.setPageStep(page)
-            bar.setSingleStep(max(1, page // 20))
-            bar.setValue(round(start * self._SCROLL_UNITS))
-
-    def _scroll_vertical(self, value):
-        start, end = self.get_vertical_view_ratio()
-        span = end - start
-        # 按实际可滚动范围换算，保证两个端点没有舍入残差。
-        top = value / max(1, self.vertical_scrollbar.maximum()) * (1 - span)
-        self.set_vertical_view_ratio(top, top + span)
-
     def _draw_file_seams(self):
         rect = self._plot_rect()
         glDisable(GL_TEXTURE_2D)
@@ -1827,38 +1669,6 @@ class EchogramRenderer(QOpenGLWidget):
         self.update()
 
     # ── 导航（底部缩略图滑块联动）───────────────────────────
-
-    def get_view_ratio(self) -> tuple:
-        """返回当前可见 ping 范围比例 (start, end)，取值 [0,1]。
-
-        用于底部缩略图滑块绘制视口矩形。
-        """
-        if self._n_pings == 0:
-            return (0.0, 1.0)
-        ww = self._plot_rect().width()
-        start = -self._offset_x / self._zoom_x / self._n_pings
-        end = (ww - self._offset_x) / self._zoom_x / self._n_pings
-        start = max(0.0, min(1.0, start))
-        end = max(start, min(1.0, end))
-        return (start, end)
-
-    def set_view_ratio(self, start: float, end: float) -> None:
-        """根据滑块位置设置可见 ping 范围。
-
-        保持当前 zoom 不变，只调整 offset_x 使 [start, end] 范围居中于视图。
-        """
-        if self._n_pings == 0 or self._zoom_x <= 0:
-            return
-        ww = self._plot_rect().width()
-        # 目标：可见区域中心对应 [start,end] 的中心
-        center_ping = ((start + end) / 2) * self._n_pings
-        self._offset_x = ww / 2 - center_ping * self._zoom_x
-        self._constrain_view()
-        self._emit_zoom()
-        self.update()
-
-    def get_ping_count(self) -> int:
-        return self._n_pings
 
     # ── 工具方法 ──────────────────────────────────────────────
 
