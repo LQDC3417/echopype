@@ -100,10 +100,11 @@ class ProcessingMixin:
 
     def _on_noise_policy_changed(self, check_state):
         """明确保存重算时是否运行自动去噪；部分勾选表示旧项目策略未知。"""
-        if int(check_state) == int(Qt.PartiallyChecked):
+        state = Qt.CheckState(check_state)
+        if state == Qt.CheckState.PartiallyChecked:
             self._noise_enabled = None
             return
-        enabled = int(check_state) == int(Qt.Checked)
+        enabled = state == Qt.CheckState.Checked
         if self._noise_enabled is enabled:
             return
         self._noise_enabled = enabled
