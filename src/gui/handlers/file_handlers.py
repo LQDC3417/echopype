@@ -1,10 +1,9 @@
-"""Mixin: 文件操作：EP 项目新建/打开/保存、配置、变量列表"""
+"""EP 项目新建、打开、保存与通道切换。"""
 
 import logging
 from copy import deepcopy
 
 import numpy as np
-import pandas as pd
 from pathlib import Path
 
 from src.gui.i18n import T
@@ -14,7 +13,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 from src.core.ep_project import EpProject
 from src.core.lines import LineManager
 from src.core.region import AnalysisRegion
-from src.core.utils import load_config, squeeze_sv
+from src.core.utils import squeeze_sv
 from src.gui.workers import MergeFilesWorker, MergeResult, VerifyProjectRawWorker
 
 logger = logging.getLogger(__name__)
@@ -219,11 +218,13 @@ class FileMixin:
         self._integration_df = None
         self._real_sed_df = None
         self._real_sed_grid_df = None
-        self.stats_dialog.update_schools(pd.DataFrame())
-        self.stats_dialog.update_integration(None)
-        self.stats_dialog.update_real_sed(None)
-        self.property_panel.stats.update_schools(None)
-        self.property_panel.update_integration_preview(None)
+        if hasattr(self, "stats_dialog"):
+            self.stats_dialog.update_schools(None)
+            self.stats_dialog.update_integration(None)
+            self.stats_dialog.update_real_sed(None)
+        if hasattr(self, "property_panel"):
+            self.property_panel.stats.update_schools(None)
+            self.property_panel.update_integration_preview(None)
 
     def _activate_channel(self, channel_id, restore_state=True, force_restore=False):
         """切换到指定通道视图；活动 Dataset 与全通道原始数据共享原始数组。"""
@@ -317,9 +318,8 @@ class FileMixin:
 
         variable = "Sv_corrected" if "Sv_corrected" in self._ds_Sv else "Sv"
         sv = squeeze_sv(self._ds_Sv[variable].values)
-        self._update_variable_list(self._ds_Sv, squeeze_sv(self._ds_Sv["Sv"].values))
+        self._refresh_sv_controls(self._ds_Sv)
         if old_channel != channel_id or force_restore:
-            self._selected_ping_range = None
             self.echogram.clear_grid_overlay()
             self.echogram.clear_single_targets()
             if hasattr(self.echogram, "clear_line_history"):
@@ -355,7 +355,6 @@ class FileMixin:
         self._channel_corrected = {}
         self._ds_Sv_all = None
         self._cursor_coords = None
-        self._selected_ping_range = None
         self._ds_Sv = None
         self._current_channel = ""
         self._noise_enabled = False
@@ -365,10 +364,7 @@ class FileMixin:
         self._bottom_line = None
         self._bottom_manually_edited = False
         self._schools_mask = None
-        self._schools_df = None
-        self._integration_df = None
-        self._real_sed_df = None
-        self._real_sed_grid_df = None
+        FileMixin._clear_channel_results(self)
         self._ds_Sv_analysis = None
         self._analysis_region_enabled = False
         self.line_manager = LineManager()
@@ -521,8 +517,6 @@ class FileMixin:
         elif hasattr(self, "echo_toolbar"):
             self.echo_toolbar.set_editable_lines(self.line_manager.editable_lines())
 
-    """文件操作：EP 项目新建/打开/保存、配置、变量列表"""
-
     # ═══════════════════════════════════════════════════════
     # EP 项目：新建
     # ═══════════════════════════════════════════════════════
@@ -555,11 +549,6 @@ class FileMixin:
         worker.progress_num.connect(self.statusbar.set_progress_value)
         if not self._start_worker(worker, lambda result: self._on_merge_finished(result, raw_files)):
             return
-
-    def _on_file_ready(self, ds_Sv, cur: int, total: int):
-        """兼容旧信号：只更新轻量状态，不复制完整 Sv。"""
-        n_pings = ds_Sv.sizes.get("ping_time", 0)
-        self.statusbar.set_status(T("msg_files_merged", n=n_pings) + f"  [{cur}/{total}]")
 
     def _on_merge_finished(self, merge_result, raw_files=None):
         self._reset_analysis_state()
@@ -842,7 +831,6 @@ class FileMixin:
             self._activate_channel(self._current_channel, force_restore=True)
         else:
             # 旧项目仅保存全局结果，绑定到实际活动通道。手动掩膜只应用一次。
-            self._clear_channel_results()
             self._restore_project_results(proj)
             self.property_panel.update_integration_preview(self._integration_df)
             self._stale_results = project_stale
@@ -851,7 +839,7 @@ class FileMixin:
                 self._ds_Sv = apply_manual_mask(self._ds_Sv, proj.noise_mask)
                 corrected = self._ds_Sv["Sv_corrected"]
                 self._channel_corrected[self._current_channel] = corrected.copy(deep=False)
-                self._update_variable_list(self._ds_Sv)
+                self._refresh_sv_controls(self._ds_Sv)
                 self.echogram.set_data(squeeze_sv(corrected.values))
             if "channel" in ds_Sv["Sv"].dims:
                 self._capture_active_channel_state()
@@ -879,44 +867,9 @@ class FileMixin:
         self.statusbar.set_status(message)
         return True
 
-    # ═══════════════════════════════════════════════════════
-    # 配置
-    # ═══════════════════════════════════════════════════════
-
-    def _open_config(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, T("open_config"), "", "YAML (*.yaml *.yml);;All (*)"
-        )
-        if path:
-            try:
-                config = load_config(path)
-                from src.core.utils import validate_config
-                errors = validate_config(config)
-                if errors:
-                    QMessageBox.warning(self, T("dialog_warning"), "\n".join(errors))
-                    return
-                self._config = config
-                self.statusbar.set_status(T("msg_config_loaded", path=path))
-                self.property_panel.processing.load_from_config(self._config)
-                self._mark_project_dirty()
-            except Exception as e:
-                QMessageBox.critical(self, T("dialog_error"), f"{e}")
-
-    def _save_config(self):
-        if self._config is None:
-            QMessageBox.warning(self, T("dialog_warning"), T("msg_no_config"))
-            return
-        path, _ = QFileDialog.getSaveFileName(self, T("save_config"), "", "YAML (*.yaml)")
-        if path:
-            import yaml
-            with open(path, "w", encoding="utf-8") as f:
-                yaml.dump(self._config, f, allow_unicode=True, default_flow_style=False)
-            self.statusbar.set_status(T("msg_config_saved", path=path))
-
     def _apply_sv_to_display(self, ds_Sv, sv):
         """将 Sv 数据应用到显示：优化内存 + 更新渲染器"""
         from src.core.utils import log_memory_usage, optimize_array_dtype
-        self._selected_ping_range = None
         self._ds_Sv_all = ds_Sv
         channel_ids = [_channel_id(value) for value in ds_Sv["channel"].values] if "channel" in ds_Sv.dims else []
         if channel_ids:
@@ -953,46 +906,11 @@ class FileMixin:
         if hasattr(self, "_refresh_workbench"):
             self._refresh_workbench()
 
-    # ═══════════════════════════════════════════════════════
-    # 变量列表管理
-    # ═══════════════════════════════════════════════════════
-
-    def _update_variable_list(self, ds_Sv, sv_raw=None):
-        """更新变量列表和缓存映射"""
-        # 刷新列表时由调用方统一 set_data，避免逐项选择导致重复上传纹理。
-        with QSignalBlocker(self.variable_list):
-            self._populate_variables(ds_Sv, sv_raw)
-
+    def _refresh_sv_controls(self, ds_Sv):
+        corrected = "Sv_corrected" in ds_Sv
+        self.plot_card.set_clean_enabled(corrected)
+        self.plot_card.set_sv_variable(corrected)
         self._refresh_channel_list(ds_Sv)
-
-    def _populate_variables(self, ds_Sv, sv_raw):
-        self.variable_list.clear_variables()
-        self._variable_cache.clear()
-        self._display_to_key.clear()
-
-        # 原始 Sv
-        if sv_raw is None:
-            sv_raw = ds_Sv["Sv"].values
-            if sv_raw.ndim == 3:
-                sv_raw = sv_raw[0]
-        self._variable_cache["Sv"] = sv_raw
-        self._display_to_key[T("display_sv_raw")] = "Sv"
-        self.variable_list.add_variable("Sv", sv_raw, T("display_sv_raw"))
-
-        # 去噪后 Sv_corrected
-        if "Sv_corrected" in ds_Sv:
-            sv_c = ds_Sv["Sv_corrected"].values
-            if sv_c.ndim == 3:
-                sv_c = sv_c[0]
-            self._variable_cache["Sv_corrected"] = sv_c
-            self._display_to_key[T("display_sv_corrected")] = "Sv_corrected"
-            self.variable_list.add_variable("Sv_corrected", sv_c, T("display_sv_corrected"))
-
-        if hasattr(self, "plot_card"):
-            clean = "Sv_corrected" in ds_Sv
-            self.plot_card.set_clean_enabled(clean)
-            self.variable_list.setCurrentRow(1 if clean else 0)
-            self.plot_card.set_sv_variable(clean)
 
     def _refresh_channel_list(self, ds_Sv):
         # 通道列表始终从全通道数据读取，显示标签保留原始 channel ID。

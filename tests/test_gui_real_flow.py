@@ -213,16 +213,16 @@ def step11_renderer(sv):
 # ═══════════════════════════════════════════════════════
 def step12_workers():
     from src.gui.workers import (
-        LoadFileWorker, ComputeSvWorker, NoiseRemovalWorker,
+        MergeFilesWorker, ComputeSvWorker, NoiseRemovalWorker,
         DetectSeafloorWorker, DetectSchoolsWorker,
-        IntegrationWorker, QualityCheckWorker,
-        TransectSplitWorker,
+        IntegrationWorker, RealSedWorker,
+        MultiFileRealSedWorker,
     )
     workers = [
-        LoadFileWorker, ComputeSvWorker, NoiseRemovalWorker,
+        MergeFilesWorker, ComputeSvWorker, NoiseRemovalWorker,
         DetectSeafloorWorker, DetectSchoolsWorker,
-        IntegrationWorker, QualityCheckWorker,
-        TransectSplitWorker,
+        IntegrationWorker, RealSedWorker,
+        MultiFileRealSedWorker,
     ]
     print(f"  Worker 类数: {len(workers)}")
     return "全部 Worker 导入成功"

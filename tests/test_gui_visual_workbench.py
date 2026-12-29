@@ -95,9 +95,9 @@ def test_property_panel_translates_workbench_section_titles(qapp):
             "Display",
             "Info",
         ]
+        assert panel.stats.btn_full_results.text() == "Full Results"
         assert panel.btn_apply_current.text() == "Apply current"
         assert "Export uses the current Echogram and processed results." in labels
-        assert "Selection, hand panning, and bottom drawing tools are in the toolbar above." in labels
     finally:
         panel.close()
         set_language(previous_language)
@@ -126,7 +126,7 @@ def test_main_window_uses_document_style_workspace_chrome(qapp):
         assert window.dock_left.titleBarWidget() is None
         assert window.dock_right.titleBarWidget() is None
         assert window.dock_bottom.titleBarWidget() is None
-        assert window.dock_left.windowTitle() == "文件与图层"
+        assert window.dock_left.windowTitle() == "调查概览"
         assert not window.dock_bottom.isVisible()
     finally:
         window.close()
@@ -152,17 +152,16 @@ def test_main_window_right_dock_shows_only_file_and_statistics(qapp):
         window.close()
 
 
-def test_left_panel_groups_project_view_and_channel_context(qapp):
-    """ESP3 风格左栏：Layers + Channels + 快捷操作。"""
+def test_left_panel_shows_survey_files_only(qapp):
     from src.gui.left_panel import LeftPanel
 
     panel = LeftPanel()
     try:
         group_titles = [group.title() for group in panel.findChildren(QGroupBox)]
-        assert group_titles == ["调查文件", "数据图层", "快捷操作"]
+        assert group_titles == ["调查文件"]
         assert panel.project_summary.text() == "当前无项目"
-        assert hasattr(panel, "variable_list")
-        assert hasattr(panel, "workflow_buttons")
+        panel.update_survey(["D:/survey/sample.raw"], has_data=True)
+        assert panel.file_list.item(0).text() == "01  sample.raw"
     finally:
         panel.close()
 

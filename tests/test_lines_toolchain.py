@@ -66,11 +66,10 @@ def assert_bottom(w, expected):
     np.testing.assert_allclose(actual, samples, equal_nan=True)
 
 
-def test_update_bottom_and_both_undo_paths(window):
+def test_edit_bottom_and_both_undo_paths(window):
     w = window
     before = w.line_manager.revision
-    w.echogram.set_bottom_line(np.full(6, 9.5))
-    w._on_update_bottom()
+    w.echogram.line_edited.emit("bottom", np.full(6, 9.5))
     assert w.line_manager.revision > before and w._project_dirty
     assert w._ds_Sv_analysis is None and "integration" in w._stale_results
     assert_bottom(w, [9.5] * 6)
@@ -86,11 +85,9 @@ def test_update_bottom_and_both_undo_paths(window):
 
 @pytest.mark.parametrize("start", [
     "_detect_bottom", "_detect_schools", "_run_integration", "_run_real_sed",
-    "_redetect_local_bottom",
 ])
 def test_stale_results_never_reach_completion(window, monkeypatch, start):
     w = window
-    w._selected_ping_range = (1, 3)
     callbacks = []
     monkeypatch.setattr(w, "_start_worker", lambda worker, done: not callbacks.append(done))
     getattr(w, start)()
@@ -113,8 +110,8 @@ def test_hidden_line_retains_undo_across_channels(window):
     w = window
     w._on_line_edited("bottom", np.full(6, 11.))
     w._select_active_line("bottom")
-    w._selected_ping_range = (1, 3)
-    w._edit_line_segment(erase=True)
+    w.echogram._save_line_undo()
+    w._on_line_edited("bottom", [11, np.nan, np.nan, np.nan, 11, 11])
     w.property_panel.line_list.currentItem().setCheckState(Qt.Unchecked)
     w._activate_channel("B")
     w._activate_channel("A")
@@ -148,47 +145,18 @@ def test_stroke_reversed_and_duplicate_pings(window):
     assert_bottom(window, [5.] * 6)
 
 
-def test_local_detection_uses_box_and_panel_and_undo(window, monkeypatch):
-    w = window
-    w._on_line_edited("bottom", np.full(6, 9.))
-    w._select_active_line("surface")
-    w.property_panel.processing.combo_bottom_method.setCurrentText("basic")
-    calls = []
-
-    def detect(ds, **config):
-        calls.append((ds.ping_time.values.tolist(), config["method"]))
-        return ds.depth.values[:, 12]
-
-    def run(worker, done):
-        worker.finished.connect(done)
-        worker.run()
-        return True
-
-    monkeypatch.setattr("src.core.bottom_detection.detect_bottom", detect)
-    monkeypatch.setattr(w, "_start_worker", run)
-    for bounds in (None, (2, 2), (8, 9)):
-        w._selected_ping_range = bounds
-        w._redetect_local_bottom()
-        assert w.statusbar.lbl_status.text() == T("line_select_range")
-    assert not calls and not w._undo_stack
-    w._current_mode = MouseMode.INSPECT
-    w._on_region_selected(5, 3, 2, 0)
-    assert w._selected_ping_range == (2, 4)
-    w.property_panel.line_buttons["local"].click()
-    assert calls == [([2, 3, 4], "basic")]
-    assert_bottom(w, [9, 9, 12, 12, 12, 9])
-    w._undo()
-    assert_bottom(w, [9.] * 6)
-    w._activate_channel("B")
-    assert w._selected_ping_range is None
-    w._selected_ping_range = (0, 3)
-    w._reset_analysis_state()
-    assert w._selected_ping_range is None
+def test_inspect_box_keeps_linear_mean_and_bounds(window):
+    data = window.echogram.get_data().copy()
+    data[2:5, :3] = [-50., -60., np.nan]
+    window.echogram.set_data(data)
+    window._current_mode = MouseMode.INSPECT
+    window._on_region_selected(5, 3, 2, 0)
+    table = window.region_table
+    assert table.rowCount() == 1
+    assert [table.item(0, i).text() for i in range(3, 7)] == ["2-5", "0-3", "9.0", "-52.6"]
 
 
-def test_live_worker_uses_corrected_slice_and_preserves_raw(window):
-    from PySide6.QtTest import QTest
-
+def test_live_worker_uses_corrected_sv_and_preserves_raw(window):
     w = window
     raw = w._ds_Sv.Sv.values.copy()
     w._ds_Sv["Sv_corrected"] = w._ds_Sv.Sv.copy(deep=True)
@@ -199,36 +167,13 @@ def test_live_worker_uses_corrected_slice_and_preserves_raw(window):
     panel.spin_bottom_offset.setValue(.5)
     w._on_bottom_detected(np.full(6, 10.))
     assert w.echo_toolbar.line_combo.currentData() == "bottom"
-    w._selected_ping_range = (2, 4)
-    w._redetect_local_bottom()
-    for _ in range(200):
-        if w._current_worker is None:
-            break
-        QTest.qWait(10)
+    w._detect_bottom()
+    # 等待真实线程退出，再由主线程处理已排队的结果信号。
+    assert w._current_worker.wait(15000)
+    QApplication.processEvents()
     assert w._current_worker is None
-    assert_bottom(w, [10, 10, 12, 12, 12, 10])
+    assert_bottom(w, [12.] * 6)
     np.testing.assert_array_equal(w._ds_Sv.Sv.values, raw)
-
-
-def test_fill_erase_and_no_phantom_undo(window):
-    w = window
-    w._on_line_edited("bottom", [np.nan, 5, np.nan, 8, 9, np.nan])
-    w._active_line_id = "zero"
-    buttons = w.property_panel.line_buttons
-    buttons["fill"].click()
-    expected = [np.nan, 5, 6.5, 8, 9, np.nan]
-    assert_bottom(w, expected)
-    buttons["fill"].click()
-    buttons["erase"].click()
-    assert len(w._undo_stack) == 1
-    w._selected_ping_range = (1, 3)
-    buttons["erase"].click()
-    np.testing.assert_allclose(w.echogram.get_bottom_line(), [np.nan] * 4 + [9, np.nan])
-    buttons["fill"].click()
-    buttons["erase"].click()
-    assert len(w._undo_stack) == 2
-    w._undo()
-    assert_bottom(w, expected)
 
 
 def test_offset_management_and_visibility(window, monkeypatch):
@@ -309,8 +254,12 @@ def test_context_actions(window, monkeypatch):
     monkeypatch.setattr(QMenu, "exec_", lambda menu, pos: labels.extend(a.text() for a in menu.actions()))
     window.echogram.resize(600, 400)
     window.echogram._show_context_menu(QPoint(100, 100))
-    assert {T("line_local"), T("line_erase"), T("line_fill"), T("line_export") + "...",
-            T("line_create_offset")} <= set(labels)
+    expected = [T("line_create_offset"), T("line_export") + "..."]
+    assert [a.text() for a in window.echogram.line_actions] == expected
+    assert set(expected) <= set(labels)
+    assert set(window.property_panel.line_buttons) == {
+        "new", "offset", "rename", "color", "delete", "export",
+    }
 
 
 @pytest.mark.parametrize("language", ["zh", "en"])

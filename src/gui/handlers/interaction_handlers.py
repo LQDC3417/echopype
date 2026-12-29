@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from src.gui.i18n import T
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from src.core.utils import squeeze_sv, vertical_profile
@@ -105,8 +105,13 @@ class InteractionMixin:
         self.plot_card.set_title_channel(combo.itemText(idx) if idx >= 0 else self._current_channel)
 
     def _on_sv_variable_switched(self, key):
-        if key in self._variable_cache:
-            self.variable_list.setCurrentRow(1 if key == "Sv_corrected" else 0)
+        ds = self._ds_Sv
+        if ds is None or key not in ("Sv", "Sv_corrected") or key not in ds:
+            return
+        # 只切换显示，分析仍优先使用当前通道的 Sv_corrected。
+        self.plot_card.set_sv_variable(key == "Sv_corrected")
+        self.echogram.set_data(squeeze_sv(ds[key].values))
+        self._set_canvas_has_data(True)
 
     def _update_depth_at_cursor(self, ping: float, sample: float):
         cache = getattr(self, "_cursor_coords", None)
@@ -192,7 +197,6 @@ class InteractionMixin:
         if px2 <= px1 or py2 <= py1:
             return
 
-        self._selected_ping_range = (px1, px2 - 1)
         region_data = sv[px1:px2, py1:py2]
         valid = region_data[np.isfinite(region_data)]
         if len(valid) == 0:
@@ -209,19 +213,6 @@ class InteractionMixin:
 
     def _on_region_deleted(self, region_id: int):
         self.region_table.remove_region(region_id)
-
-    def _on_variable_selected(self, display_name: str):
-        # 变量列表显示 "Sv (原始)"，缓存 key 是 "Sv"
-        key = self._display_to_key.get(display_name, display_name)
-        data = self._variable_cache.get(key)
-        if data is not None:
-            if hasattr(self, "plot_card"):
-                corrected = key == "Sv_corrected"
-                with QSignalBlocker(self.variable_list):
-                    self.variable_list.setCurrentRow(1 if corrected else 0)
-                self.plot_card.set_sv_variable(corrected)
-            self.echogram.set_data(data)
-            self._set_canvas_has_data(True)
 
     # ═══════════════════════════════════════════════════════
     # 撤销/重做
@@ -304,9 +295,6 @@ class InteractionMixin:
     def _reset_view(self):
         self.echogram.reset_view()
 
-    def _fit_view(self):
-        self.echogram.reset_view()
-
     def _clear_noise_regions(self):
         if self._noise_mask_manual is None:
             return
@@ -320,6 +308,8 @@ class InteractionMixin:
             return
         self._schools_mask = None
         self._schools_df = None
+        self.stats_dialog.update_schools(None)
+        self.property_panel.stats.update_schools(None)
         self.echogram.set_school_mask(None)
         self._save_file_state()
         self.statusbar.set_status(T("msg_schools_cleared"))
@@ -497,39 +487,3 @@ class InteractionMixin:
             return
 
         self.statusbar.set_status(T("msg_export_done", n=len(exported), dir=output_dir))
-
-    def _export_schools(self):
-        if self._schools_df is None or self._schools_df.empty:
-            QMessageBox.warning(self, T("dialog_warning"), T("msg_detect_schools_first"))
-            return
-        if not self._ensure_result_exportable("schools"):
-            return
-        path, _ = QFileDialog.getSaveFileName(self, T("menu_export_schools"), "", "CSV (*.csv)")
-        if path:
-            from src.core.export import export_schools_to_csv
-            try:
-                export_schools_to_csv(self._schools_df, path)
-                self.statusbar.set_status(f"{T('export_school_list')}: {path}")
-            except Exception as exc:
-                logger.exception("导出鱼群清单失败: %s", path)
-                msg = T("msg_export_failed", errors=f"{path}: {exc}")
-                QMessageBox.critical(self, T("dialog_error"), msg)
-                if hasattr(self, "_append_error_message"):
-                    self._append_error_message(msg)
-                self.statusbar.set_status(msg.splitlines()[0])
-
-    # ═══════════════════════════════════════════════════════
-    # 其他
-    # ═══════════════════════════════════════════════════════
-
-    def _show_about(self):
-        QMessageBox.about(self, T("about_title"),
-            T("about_html")
-        )
-
-    def _on_worker_error(self, msg):
-        self._run_all_chain = False
-        self.statusbar.hide_progress()
-        self.statusbar.set_status(f"{T('dialog_error')}: {msg}")
-        QMessageBox.critical(self, T("dialog_processing_error"), msg)
-

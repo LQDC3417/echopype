@@ -116,27 +116,6 @@ class ReplayProjectWorker(QThread):
             self.error.emit(traceback.format_exc())
 
 
-class LoadFileWorker(QThread):
-    """加载 raw 文件"""
-    finished = Signal(object)  # EchoData
-    error = Signal(str)
-    progress = Signal(str)
-
-    def __init__(self, raw_file: Path, config: dict):
-        super().__init__()
-        self.raw_file = raw_file
-        self.config = deepcopy(config)
-
-    def run(self):
-        try:
-            from src.core.acoustic import open_single_file
-            self.progress.emit(f"{self.raw_file.name}")
-            echodata = open_single_file(self.raw_file, self.config)
-            self.finished.emit(echodata)
-        except Exception:
-            self.error.emit(traceback.format_exc())
-
-
 class ComputeSvWorker(QThread):
     """计算 Sv"""
     finished = Signal(object)  # xr.Dataset
@@ -201,7 +180,6 @@ class MergeFilesWorker(QThread):
     error = Signal(str)
     progress = Signal(str)  # 文本状态
     progress_num = Signal(int, int)  # (当前文件数, 总数) 驱动进度条
-    file_ready = Signal(object, int, int)  # (ds_Sv, 当前索引, 总数) 增量显示
 
     def __init__(self, raw_files: list[Path], config: dict):
         super().__init__()
@@ -415,89 +393,6 @@ class DetectSchoolsWorker(QThread):
             self.progress.emit(T("msg_detecting_schools"))
             df = detect_schools(self.ds_Sv, self.config)
             self.finished.emit(df)
-        except Exception:
-            self.error.emit(traceback.format_exc())
-
-
-class QualityCheckWorker(QThread):
-    """数据质量检查工作线程
-
-    信号：
-    - finished(dict): 质量检查结果
-    - error(str): 错误信息
-    - progress(str): 进度信息
-    """
-    finished = Signal(dict)
-    error = Signal(str)
-    progress = Signal(str)
-
-    def __init__(self, ds_Sv, bottom=None):
-        super().__init__()
-        self.ds_Sv = ds_Sv
-        self.bottom = bottom
-
-    def run(self):
-        try:
-            from src.core.quality import check_bottom_line, check_sv_quality
-
-            self.progress.emit(T("msg_quality_checking"))
-            sv_result = check_sv_quality(self.ds_Sv)
-
-            bl_result = None
-            if self.bottom is not None:
-                self.progress.emit(T("msg_quality_checking"))
-                n_samples = self.ds_Sv.sizes.get("range_sample", 0)
-                bl_result = check_bottom_line(self.bottom, n_samples)
-
-            self.finished.emit({"sv": sv_result, "bottom": bl_result})
-
-        except Exception:
-            self.error.emit(traceback.format_exc())
-
-
-class MultifreqAnalysisWorker(QThread):
-    """多频率分析工作线程
-
-    信号：
-    - finished(object): 分析结果 (channel_summary, freq_comparison)
-    - error(str): 错误信息
-    - progress(str): 进度信息
-    """
-    finished = Signal(object)
-    error = Signal(str)
-    progress = Signal(str)
-
-    def __init__(self, ds_Sv, config, channels=None):
-        super().__init__()
-        self.ds_Sv = ds_Sv
-        self.config = deepcopy(config)
-        self.channels = channels
-
-    def run(self):
-        try:
-            from src.core.multifreq import (
-                compare_frequencies,
-                get_channel_summary,
-                list_channels,
-            )
-
-            self.progress.emit(T("msg_multifreq_analyzing"))
-            channel_summary = get_channel_summary(self.ds_Sv)
-
-            channels = list_channels(self.ds_Sv)
-            freq_comparison = None
-            if len(channels) >= 2:
-                self.progress.emit(T("msg_multifreq_analyzing"))
-                freq_comparison = compare_frequencies(self.ds_Sv, self.config, self.channels)
-            else:
-                self.progress.emit("--")
-
-            self.finished.emit({
-                "channel_summary": channel_summary,
-                "freq_comparison": freq_comparison,
-                "channels": channels,
-            })
-
         except Exception:
             self.error.emit(traceback.format_exc())
 
@@ -744,53 +639,6 @@ class MultiFileRealSedWorker(QThread):
             )
         )
 
-
-class SvStatsWorker(QThread):
-    """Sv 统计摘要工作线程"""
-    finished = Signal(object)
-    error = Signal(str)
-    progress = Signal(str)
-
-    def __init__(self, ds_Sv):
-        super().__init__()
-        self.ds_Sv = ds_Sv
-
-    def run(self):
-        try:
-            from src.core.density import sv_statistics_summary
-            self.progress.emit(T("msg_sv_stats"))
-            result = sv_statistics_summary(self.ds_Sv)
-            self.finished.emit(result)
-        except Exception:
-            self.error.emit(traceback.format_exc())
-
-
-class TransectSplitWorker(QThread):
-    """Transect 分段工作线程"""
-    finished = Signal(object)
-    error = Signal(str)
-    progress = Signal(str)
-
-    def __init__(self, ds_Sv, method="time_gap", max_gap_s=60.0):
-        super().__init__()
-        self.ds_Sv = ds_Sv
-        self.method = method
-        self.max_gap_s = max_gap_s
-
-    def run(self):
-        try:
-            from src.core.multifreq import get_channel_summary, split_transects
-            self.progress.emit(T("msg_transect_split"))
-            transect_ids = split_transects(self.ds_Sv, method=self.method, max_gap_s=self.max_gap_s)
-            n_transects = int(transect_ids.max()) + 1 if len(transect_ids) > 0 else 0
-            summary = get_channel_summary(self.ds_Sv)
-            self.finished.emit({
-                "transect_ids": transect_ids,
-                "n_transects": n_transects,
-                "channel_summary": summary,
-            })
-        except Exception:
-            self.error.emit(traceback.format_exc())
 
 class IntegrationWorker(QThread):
     """回声积分工作线程

@@ -22,9 +22,7 @@ from src.gui.i18n import T
 class RegionTableWidget(QTableWidget):
     """区域列表表格 — 参照 Echoview Region Browser"""
 
-    region_selected = Signal(int)   # region_id
     region_deleted = Signal(int)
-    region_export = Signal(int)
     region_added = Signal()
 
     def __init__(self, parent=None):
@@ -36,7 +34,6 @@ class RegionTableWidget(QTableWidget):
         self.verticalHeader().setVisible(False)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
-        self.cellDoubleClicked.connect(self._on_double_click)
         self._next_id = 1
 
     def _setup_headers(self):
@@ -69,11 +66,6 @@ class RegionTableWidget(QTableWidget):
                 self.removeRow(row)
                 return
 
-    def _on_double_click(self, row, _col):
-        item = self.item(row, 0)
-        if item:
-            self.region_selected.emit(int(item.text()))
-
     def _show_context_menu(self, pos):
         row = self.rowAt(pos.y())
         if row < 0:
@@ -86,9 +78,6 @@ class RegionTableWidget(QTableWidget):
         act_del = QAction(T("region_delete"), self)
         act_del.triggered.connect(lambda: self.region_deleted.emit(rid))
         menu.addAction(act_del)
-        act_exp = QAction(T("region_export_data"), self)
-        act_exp.triggered.connect(lambda: self.region_export.emit(rid))
-        menu.addAction(act_exp)
         menu.exec_(self.mapToGlobal(pos))
 
 
@@ -96,13 +85,9 @@ class RegionBrowserWidget(QWidget):
     """Region Browser 容器：导航按钮行 + 区域表格（参照 Echoview 底部面板）
 
     信号：
-    - region_selected(int)：双击区域
     - region_deleted(int)：右键删除
-    - region_export(int)：右键导出
     """
-    region_selected = Signal(int)
     region_deleted = Signal(int)
-    region_export = Signal(int)
     region_added = Signal()
 
     def __init__(self, parent=None):
@@ -129,9 +114,7 @@ class RegionBrowserWidget(QWidget):
         layout.addLayout(nav)
 
         self.table = RegionTableWidget()
-        self.table.region_selected.connect(self.region_selected)
         self.table.region_deleted.connect(self.region_deleted)
-        self.table.region_export.connect(self.region_export)
         self.table.region_added.connect(self.region_added)
         layout.addWidget(self.table, 1)
 

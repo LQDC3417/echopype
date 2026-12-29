@@ -103,7 +103,6 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self._ds_Sv_all = None        # 全通道原始数据唯一所有者
         self._ds_Sv_analysis = None   # 分析区域裁剪后的 Sv（表线~底线）
         self._noise_mask_manual = None
-        self._selected_ping_range = None
         self._bottom_line = None
         self._bottom_manually_edited = False  # 底线是否被手动编辑过
         self._surface_depth_m = 2.0  # 表线深度（米）
@@ -136,12 +135,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self._incomplete_results: set[str] = set()
         self._parameter_timers: dict[str, QTimer] = {}
         self._parameter_callbacks = {}
-        self._processing_dialogs = {}
         self._file_cache: dict[str, dict] = {}  # {path_str: {"sv": array, "ds": Dataset, "bottom": array}}
-
-        # 变量缓存
-        self._variable_cache = {}
-        self._display_to_key = {}  # 显示名 → 缓存 key 的反向映射
 
         # 防抖
         self._noise_timer = QTimer(self)
@@ -277,16 +271,14 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         fm.addAction(self._act(T("open_project"), self._open_project, "Ctrl+O"))
         fm.addAction(self._act(T("save_project"), self._save_project, "Ctrl+S"))
         fm.addAction(self._act(T("menu_survey"), self._edit_survey_info))
-        fm.addAction(self._act(T("menu_manifest"), self._export_project_manifest))
-        fm.addAction(self._act(T("menu_replay"), self._replay_saved_project))
+        advanced = fm.addMenu(T("menu_advanced"))
+        advanced.addAction(self._act(T("menu_manifest"), self._export_project_manifest))
+        advanced.addAction(self._act(T("menu_replay"), self._replay_saved_project))
         fm.addSeparator()
 
         # 最近打开的项目
         self._recent_menu = fm.addMenu(T("recent_projects"))
 
-        fm.addSeparator()
-        fm.addAction(self._act(T("open_config"), self._open_config, "Ctrl+Shift+O"))
-        fm.addAction(self._act(T("save_config"), self._save_config, "Ctrl+Shift+S"))
         fm.addSeparator()
         fm.addAction(self._act(T("menu_export"), self._export, "Ctrl+E"))
         fm.addSeparator()
@@ -303,7 +295,6 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         # ── 显示 ──
         vm = mb.addMenu(T("menu_view"))
         vm.addAction(self._act(T("reset_view"), self._reset_view))
-        vm.addAction(self._act(T("fit_view"), self._fit_view))
         self._act_sed = self._checkable(T("sed_view"), False)
         self._act_sed.toggled.connect(self._set_sed_visible)
         vm.addAction(self._act_sed)
@@ -345,34 +336,8 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         lines_menu.addAction(self._act(T("menu_line_manager"), self._show_line_manager))
         lines_menu.addAction(self._act(T("menu_detect_bottom"), self._detect_bottom))
 
-        data_menu = mb.addMenu(T("menu_data"))
-        self._data_menu_actions = {
-            "sv": self._act(T("step_sv"), lambda: self._show_processing_dialog("sv")),
-            "bottom": self._act(T("step_bottom"), lambda: self._show_processing_dialog("bottom")),
-            "noise": self._act(T("menu_noise"), lambda: self._show_processing_dialog("noise")),
-            "schools": self._act(
-                T("menu_schools"), lambda: self._show_processing_dialog("schools")
-            ),
-            "integration": self._act(
-                T("menu_echo_integration"), lambda: self._show_processing_dialog("integration")
-            ),
-            "sed": self._act(T("menu_sed"), lambda: self._show_processing_dialog("sed")),
-        }
-        for action in self._data_menu_actions.values():
-            data_menu.addAction(action)
-
-        # ── 分析 ──
-        am = mb.addMenu(T("menu_analysis"))
-        am.addAction(self._act(T("menu_quality"), self._run_quality_check))
-        am.addAction(self._act(T("btn_multifreq"), self._run_multifreq_analysis))
-        am.addAction(self._act(T("menu_sv_stats"), self._run_sv_stats))
-        am.addAction(self._act(T("btn_transect_split"), self._run_transect_split))
-        am.addSeparator()
-        am.addAction(self._act(T("menu_export_schools"), self._export_schools))
-
         # ── 帮助 ──
         hm = mb.addMenu(T("menu_help"))
-        hm.addAction(self._act(T("welcome_title"), self._show_welcome))
         hm.addAction(self._act(T("about"), self._show_about))
 
     def _update_recent_menu(self):
@@ -548,25 +513,10 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.statusbar.set_status(T("line_drawing", name=name))
 
     def _show_line_manager(self):
-        """最小线段管理入口：新增引用偏移线，完整编辑仍保留现有底线工作流。"""
-        name, accepted = QInputDialog.getText(self, T("line_add_title"), T("line_name"))
-        if not accepted:
-            return
-        # 新线尚未加入模型，因此可以安全引用当前活动线（默认就是 Surface）。
-        references = list(self.line_manager)
-        labels = [line.name for line in references]
-        reference_name, accepted = QInputDialog.getItem(
-            self, T("line_base_title"), T("line_base"), labels, 0, False
-        )
-        if not accepted:
-            return
-        offset, accepted = QInputDialog.getDouble(
-            self, T("line_offset_title"), T("line_distance"), 0.0, -10000, 10000, 2
-        )
-        if not accepted:
-            return
-        reference = next(line for line in references if line.name == reference_name)
-        self._add_line(name, reference.id, offset)
+        self.dock_right.show()
+        self.dock_right.raise_()
+        self.property_panel.show_task("lines")
+        self.property_panel.line_list.setFocus(Qt.OtherFocusReason)
 
     def _add_line(self, name, reference_id, offset, color=None):
         existing_ids = {line.id for line in self.line_manager}
@@ -642,18 +592,6 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.property_panel.display.set_values(colormap, vmin, vmax)
         self.echo_toolbar.set_display_values(colormap, vmin, vmax)
 
-    def _show_processing_dialog(self, kind: str):
-        """ESP3：跳到右栏对应任务页，不再弹窗夺走参数控件。"""
-        if self._ds_Sv is None:
-            QMessageBox.warning(self, T("dialog_warning"), T("msg_load_data_first"))
-            return
-        if self._current_worker is not None and self._current_worker.isRunning():
-            self.statusbar.set_status(T("msg_processing_busy"))
-            return
-        self.dock_right.show()
-        self.dock_right.raise_()
-        self.property_panel.show_task(kind)
-
     # ═══════════════════════════════════════════════════════
     # UI 布局
     # ═══════════════════════════════════════════════════════
@@ -703,10 +641,9 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.view_tabs.addTab(central_widget, T("view_tab", n=1))
         self.setCentralWidget(self.view_tabs)
 
-        # ── 左侧 Dock：变量列表面板 ──
+        # ── 左侧 Dock：调查文件 ──
         from src.gui.left_panel import LeftPanel
         self.left_panel = LeftPanel()
-        self.variable_list = self.left_panel.variable_list
 
         self.dock_left = QDockWidget(T("fileset_ctrl_title"), self)
         self.dock_left.setObjectName("dockVariables")
@@ -800,7 +737,6 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
     # ═══════════════════════════════════════════════════════
 
     def _connect_signals(self):
-        self.left_panel.workflow_requested.connect(self._on_workflow_requested)
         # 标准工具栏
         self.std_toolbar.open_clicked.connect(self._new_project)
         self.std_toolbar.open_project_clicked.connect(self._open_project)
@@ -829,7 +765,6 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.echo_toolbar.line_selected.connect(self._select_active_line)
         self.echo_toolbar.draw_line_requested.connect(self._start_draw_active_line)
         self.echo_toolbar.reset_view_clicked.connect(self._reset_view)
-        self.echo_toolbar.fit_view_clicked.connect(self._fit_view)
         self._act_noise.toggled.connect(
             lambda visible: self.echogram.set_overlay_visible("noise", visible)
         )
@@ -874,30 +809,19 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.echogram.analysis_region_requested.connect(self._show_analysis_region_dialog)
         self.echogram.analysis_region_toggle.connect(self._on_analysis_region_toggle)
         self.echogram.display_settings_requested.connect(self._show_display_settings)
-        self.echogram.noise_removal_requested.connect(lambda: self._show_processing_dialog("noise"))
-        self.echogram.school_detection_requested.connect(lambda: self._show_processing_dialog("schools"))
-        self.echogram.integration_requested.connect(lambda: self._show_processing_dialog("integration"))
-        self.echogram.real_sed_requested.connect(lambda: self._show_processing_dialog("sed"))
         self.echogram.re_detect_bottom.connect(self._detect_bottom)
-        self.echogram.update_bottom_requested.connect(self._on_update_bottom)
         panel = self.property_panel
         panel.line_list.currentItemChanged.connect(self._line_selected)
         panel.line_list.itemChanged.connect(self._line_visibility_changed)
         panel.line_buttons["new"].clicked.connect(self._new_line)
         for key in ("rename", "color", "delete"):
             panel.line_buttons[key].clicked.connect(lambda checked=False, k=key: self._manage_line(k))
-        for key, callback in (
-            ("local", self._redetect_local_bottom),
-            ("fill", self._edit_line_segment),
-            ("erase", lambda: self._edit_line_segment(erase=True)),
-            ("offset", self._create_offset_line),
-            ("export", self._export_bottom_csv),
+        for key, callback, label in (
+            ("offset", self._create_offset_line, T("line_create_offset")),
+            ("export", self._export_bottom_csv, T("line_export") + "..."),
         ):
             button = panel.line_buttons[key]
             button.clicked.connect(callback)
-            label = T("line_create_offset") if key == "offset" else button.text()
-            if key == "export":
-                label = T("line_export") + "..."
             self.echogram.line_actions.append(self._act(label, button.click))
 
         # 属性面板（处理参数）
@@ -918,21 +842,13 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.property_panel.apply_all_clicked.connect(self._apply_all_params)
         self.property_panel.stats_clicked.connect(self._show_stats)
         self.property_panel.surface_line_changed.connect(self._on_surface_line_changed)
-        self.property_panel.quality_check_clicked.connect(self._run_quality_check)
-        self.property_panel.multifreq_clicked.connect(self._run_multifreq_analysis)
-        self.property_panel.sv_stats_clicked.connect(self._run_sv_stats)
-        self.property_panel.transect_split_clicked.connect(self._run_transect_split)
         self.property_panel.integration_clicked.connect(self._run_integration)
         self.property_panel.real_sed_clicked.connect(self._run_real_sed)
         self.property_panel.detect_bottom_clicked.connect(self._detect_bottom)
         self.property_panel.draw_bottom_clicked.connect(self._start_draw_bottom)
-        self.property_panel.update_bottom_clicked.connect(self._on_update_bottom)
         self.property_panel.export_clicked.connect(self._export)
         self.property_panel.integration_requested.connect(self._show_integration_results)
         self._refresh_line_toolbar()
-
-        # 变量列表
-        self.variable_list.variable_selected.connect(self._on_variable_selected)
 
         # 区域面板（信号通过 RegionBrowserWidget 转发）
         self.region_browser.region_deleted.connect(self._on_region_deleted)
@@ -992,18 +908,6 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         set_language(lang)
         QMessageBox.information(self, T("dialog_info"), T("lang_switch_prompt"))
 
-    def _show_welcome(self):
-        """启动时由空状态页提供入口，帮助菜单仍可打开完整的最近项目列表。"""
-        from src.gui.handlers.file_handlers import _load_recent
-        from src.gui.welcome_dialog import WelcomeDialog
-
-        dialog = WelcomeDialog(_load_recent(), self)
-        dialog.setAttribute(Qt.WA_DeleteOnClose)
-        dialog.new_project_requested.connect(self._new_project)
-        dialog.open_project_requested.connect(self._open_project)
-        dialog.recent_project_requested.connect(self._open_recent)
-        dialog.show()
-
     def _show_about(self):
         QMessageBox.about(self, T("about_title"), T("about_html"))
 
@@ -1028,8 +932,6 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
             worker.deleteLater()
         self._current_worker = None
         self.statusbar.set_step("")
-        if hasattr(self, "property_panel"):
-            self.property_panel.processing.setEnabled(True)
         self._refresh_workbench()
         if after_release is not None and not self._closing:
             after_release()
@@ -1076,8 +978,6 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         if current is not None:
             self._release_worker(current)
         self._current_worker = worker
-        if hasattr(self, "property_panel"):
-            self.property_panel.processing.setEnabled(False)
         self._connect_latest_worker(worker, finished)
         worker.start()
         self._refresh_workbench()
@@ -1157,13 +1057,6 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
             stale_results=_result_labels(sorted(self._stale_results)),
             status_text=details,
         )
-
-    def _on_workflow_requested(self, action):
-        callbacks = {"import": self._new_project, "quality": self._run_quality_check,
-                     "region": self._show_analysis_region_dialog,
-                     "integration": lambda: self._show_processing_dialog("integration"),
-                     "save": self._save_project, "survey": self._edit_survey_info}
-        callbacks[action]()
 
     def _edit_survey_info(self):
         reservoir = (self._config or {}).get("reservoir")
