@@ -19,14 +19,9 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
-def test_survey_navigation_tracks_sources_and_emits_actions(qapp):
+def test_survey_navigation_tracks_sources_and_status(qapp):
     panel = LeftPanel()
-    actions = []
-    panel.workflow_requested.connect(actions.append)
     try:
-        panel.workflow_buttons["import"].click()
-        panel.workflow_buttons["integration"].click()
-        assert actions == ["import"]
         panel.update_survey(
             ["D:/survey/first.raw", "D:/survey/second.raw"],
             {"reservoir": {"name": "测试水库"}},
@@ -39,14 +34,8 @@ def test_survey_navigation_tracks_sources_and_emits_actions(qapp):
         assert panel.file_list.item(1).text() == "02  second.raw"
         assert panel.file_list.item(1).data(Qt.ItemDataRole.UserRole) == "D:/survey/second.raw"
         assert "待检查质量与分析区域" in panel.survey_status.text()
-        for key in ("quality", "region", "integration", "save", "survey"):
-            panel.workflow_buttons[key].click()
-        assert actions == ["import", "quality", "region", "integration", "save", "survey"]
 
         panel.update_survey(has_data=True, busy=True)
-        assert all(not button.isEnabled() for button in panel.workflow_buttons.values())
-        panel.workflow_buttons["save"].click()
-        assert len(actions) == 6
         assert "正在处理" in panel.survey_status.text()
 
         panel.update_survey(has_data=True, has_results=True)
@@ -60,21 +49,6 @@ def test_survey_navigation_tracks_sources_and_emits_actions(qapp):
         panel.update_survey()
         assert panel.file_list.count() == 0
         assert panel.project_summary.text() == "当前无项目"
-        assert not panel.workflow_buttons["save"].isEnabled()
-    finally:
-        panel.close()
-
-
-def test_survey_navigation_preserves_variable_api(qapp):
-    panel = LeftPanel()
-    try:
-        data = object()
-        panel.add_variable("38 kHz", data)
-        assert panel.get_current_data() is data
-        panel.update_survey(has_data=True)
-        assert panel.get_current_data() is data
-        panel.clear_variables()
-        assert panel.get_current_data() is None
     finally:
         panel.close()
 
@@ -144,7 +118,7 @@ def test_channel_switch_uses_channel_data_and_clears_old_overlays(qapp):
         window._activate_channel("A")
         window._activate_channel("B")
         assert np.isnan(window.echogram.get_data()[0, 0])
-        assert np.isnan(window._variable_cache["Sv_corrected"][0, 0])
+        assert np.isnan(window._ds_Sv["Sv_corrected"].values[0, 0, 0])
         assert np.isfinite(window._ds_Sv["Sv"].values).all()
     finally:
         window.close()

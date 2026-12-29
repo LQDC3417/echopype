@@ -108,12 +108,7 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
     analysis_region_requested = Signal()
     analysis_region_toggle = Signal(bool)  # 分析区域限定开关
     re_detect_bottom = Signal()  # 重新检测底部
-    update_bottom_requested = Signal()  # 手动更新/保存当前底线
     display_settings_requested = Signal()
-    noise_removal_requested = Signal()
-    school_detection_requested = Signal()
-    integration_requested = Signal()
-    real_sed_requested = Signal()
     data_changed = Signal()
     zoom_changed = Signal(float, float)  # 相对于全图的 X/Y 倍率
 

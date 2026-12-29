@@ -196,7 +196,7 @@ def test_linked_view_and_cursor(window, dataset):
                                                Qt.MiddleButton, Qt.NoModifier))
     assert sv.get_view_state() != before
     assert sv.get_view_state() == pytest.approx(ts.get_view_state())
-    w._fit_view()
+    w._reset_view()
     assert ts.get_view_state() == pytest.approx((0., 1., 0., 1.))
     w.sed_plot_card.close_button.click()
     sv._update_hover(QPointF(5, 5))
