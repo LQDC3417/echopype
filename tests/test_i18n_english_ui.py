@@ -27,7 +27,6 @@ from src.core.lines import LineManager
 from src.gui import main_window, property_panel, workers
 from src.gui.handlers import file_handlers
 from src.gui.i18n import T, _TEXTS, get_language, set_language
-from src.gui.multifreq_dialog import MultifreqDialog
 
 
 @pytest.fixture(scope="module")
@@ -132,19 +131,21 @@ def test_english_workbench(window):
     for bar in win.findChildren(QToolBar):
         texts.extend(_menu_text(bar))
         texts.extend(_panel_text(bar))
-    for panel in (win.left_panel, win.property_panel, win.statusbar, win.plot_card):
+    panels = (win.left_panel, win.property_panel, win.statusbar, win.plot_card, win.stats_dialog)
+    for panel in panels:
         texts.extend(_panel_text(panel))
     summary = win.left_panel.survey_status.text()
     assert "Recompute: Bottom, Integration, Noise removal, SED, Schools" in summary
     assert "Channel: A" in summary and "Variable: Sv" in summary and "EDSU:" in summary
     assert "Recompute:" in win.statusbar.lbl_status.text()
     assert win.property_panel.processing.combo_channel.count() == 2
-    assert win.left_panel.variable_list.count() > 0
+    assert win.left_panel.file_list.count() == 1
     # 只剔除原始文件名，仍检查同一行中的系统文案。
+    raw_key = re.compile(r"\b(?:preset|msg|nav|menu|line|task|toolbar|result|stats)_\w+")
     for text in texts:
         text = text.replace("航段.raw", "")
         assert not re.search(r"[\u4e00-\u9fff、]", text), text
-        assert not re.search(r"\b(?:preset|msg|nav|menu|line|task|toolbar|result)_\w+", text), text
+        assert not raw_key.search(text), text
         assert text not in _TEXTS, text
 
 
@@ -153,11 +154,11 @@ def test_builtin_presets(window, language, monkeypatch):
     processing = window.property_panel.processing
     combo = processing.combo_preset
     expected = {
-        "zh": ["水库调查", "河流调查", "海洋调查", "默认配置"],
-        "en": ["Reservoir Survey", "River Survey", "Ocean Survey", "Default Config"],
+        "zh": ["水库调查", "默认配置"],
+        "en": ["Reservoir Survey", "Default Config"],
     }[language]
     assert [combo.itemText(i) for i in range(combo.count())] == expected
-    for i, key in enumerate(("reservoir", "river", "ocean", "default")):
+    for i, key in enumerate(("reservoir", "default")):
         assert combo.itemData(i) == key
         description = combo.itemData(i, Qt.ToolTipRole)
         assert description
@@ -203,12 +204,10 @@ def test_rejected_result_logs_expected_and_current_state(window, change, monkeyp
     assert T("line_stale") == window.statusbar.lbl_status.text()
 
 
-@pytest.mark.parametrize("method", ["_redetect_local_bottom", "_run_integration"])
-def test_failed_worker_start_hides_progress(window, method, monkeypatch):
-    window._selected_ping_range = (1, 3)
+def test_failed_worker_start_hides_progress(window, monkeypatch):
     start = Mock(return_value=False)
     monkeypatch.setattr(window, "_start_worker", start)
-    getattr(window, method)()
+    window._run_integration()
     start.assert_called_once()
     assert window.statusbar.progress.isHidden()
 
@@ -223,12 +222,3 @@ def test_all_nan_bottom_uses_independent_depth_array(window, monkeypatch):
     assert line_id == LineManager.BOTTOM_ID and write.call_args.kwargs["kind"] == "detected"
     assert depths.shape == times.shape == samples.shape and depths.dtype == np.float32
     assert np.isnan(depths).all() and not np.shares_memory(depths, samples)
-
-
-@pytest.mark.parametrize("language", ["zh", "en"], indirect=True)
-def test_multifrequency_headers_use_hz(app, language):
-    dialog = MultifreqDialog()
-    for table in (dialog.summary_table, dialog.compare_table):
-        headers = [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())]
-        assert "(Hz)" in headers[1] and all("MHz" not in label for label in headers)
-    dialog.close()

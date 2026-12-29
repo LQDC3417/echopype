@@ -156,21 +156,8 @@ class ProcessingMixin:
         self._ds_Sv_analysis = None  # 清除裁剪缓存，等待后续重新裁剪
         self.statusbar.hide_progress()
 
-        # 更新变量列表（保留原始 Sv，新增 Sv_corrected）
-        sv_raw = ds_Sv["Sv"].values
-        if sv_raw.ndim == 3:
-            sv_raw = sv_raw[0]
-        self._update_variable_list(ds_Sv, sv_raw)
-
-        # 显示去噪后的数据
-        if "Sv_corrected" in ds_Sv:
-            sv_display = ds_Sv["Sv_corrected"].values
-            if sv_display.ndim == 3:
-                sv_display = sv_display[0]
-            self.echogram.set_data(sv_display)
-        else:
-            self.echogram.set_data(sv_raw)
-        self._set_canvas_has_data(True)
+        self._refresh_sv_controls(ds_Sv)
+        self._on_sv_variable_switched("Sv_corrected" if self._noise_applied else "Sv")
         self._report_step_result(T("msg_noise_removed"))
 
         # 恢复手动编辑的底线（set_data 不清除底线，但重新渲染可能需要恢复）
@@ -301,10 +288,6 @@ class ProcessingMixin:
         self._save_file_state()
         self.statusbar.set_status(T("line_updated", name=self.line_manager.get(line_id).name))
 
-    def _on_bottom_line_edited(self, bottom):
-        """兼容旧 Bottom signal；新代码应连接 ``line_edited``。"""
-        self._on_line_edited(LineManager.BOTTOM_ID, bottom)
-
     def _invalidate_analysis_region_cache(self) -> None:
         self._ds_Sv_analysis = None
         self._analysis_region_cache_key = None
@@ -360,84 +343,6 @@ class ProcessingMixin:
         self.echo_toolbar.mode_combo.setCurrentIndex(2)  # DRAW_BOTTOM
         # 不阻塞信号，让 mode_changed 正常触发，确保 _on_mode_changed 和 set_mouse_mode 都被调用
         self.statusbar.set_status(T("msg_draw_bottom_mode"))
-
-    def _on_update_bottom(self):
-        """右键 → 更新底线：显式保存当前底线状态"""
-        bottom = self.echogram.get_bottom_line()
-        if bottom is not None and self._ds_Sv is not None:
-            self._on_line_edited(LineManager.BOTTOM_ID, bottom)
-            self.statusbar.set_status(T("msg_bottom_updated"))
-
-    def _selected_ping_slice(self):
-        bounds = getattr(self, "_selected_ping_range", None)
-        if self._ds_Sv is not None and bounds:
-            start, end = bounds
-            if 0 <= start <= end < self._ds_Sv.sizes["ping_time"]:
-                return slice(start, end + 1)
-        self.statusbar.set_status(T("line_select_range"))
-        return None
-
-    def _redetect_local_bottom(self):
-        section = self._selected_ping_slice()
-        if section is None:
-            return
-        if section.stop - section.start < 2:
-            self.statusbar.set_status(T("line_select_range"))
-            return
-        ds = self._ds_Sv.isel(ping_time=section)
-        config = {"processing": {"bottom_detection": self.property_panel.processing.get_bottom_config()}}
-        worker = DetectSeafloorWorker(ds, config)
-        worker.progress.connect(self.statusbar.set_status)
-
-        def splice(result):
-            self.statusbar.hide_progress()
-            if len(result.indices) != ds.sizes["ping_time"]:
-                self._on_worker_error(T("line_length_error"))
-                return
-            bottom = self.echogram.get_bottom_line()
-            if bottom is None:
-                bottom = np.full(self._ds_Sv.sizes["ping_time"], np.nan, dtype=np.float32)
-                self.echogram.set_bottom_line(bottom)
-            self.echogram._save_line_undo(LineManager.BOTTOM_ID)
-            bottom[section] = result.indices
-            self._on_line_edited(LineManager.BOTTOM_ID, bottom)
-            self.statusbar.set_status(T("line_redetected", n=result.valid_count, total=result.total_count))
-
-        self.statusbar.show_progress(T("msg_detecting_bottom"))
-        if not self._start_worker(worker, guard_line_result(self, splice)):
-            self.statusbar.hide_progress()
-
-    def _edit_line_segment(self, *, erase=False):
-        section = self._selected_ping_slice() if erase else None
-        if erase and section is None:
-            return
-        lines = self.echogram.get_lines()
-        line_id = self._active_line_id
-        if not erase and (line_id == "zero" or line_id not in lines):
-            line_id = LineManager.BOTTOM_ID
-        if self._ds_Sv is None or line_id == "zero" or line_id not in lines:
-            self.statusbar.set_status(T("line_missing"))
-            return
-        samples = lines[line_id]
-        if erase:
-            n = np.isfinite(samples[section]).sum()
-            samples[section] = np.nan
-        else:
-            valid = np.flatnonzero(np.isfinite(samples))
-            gaps = np.flatnonzero(np.isnan(samples))
-            if valid.size < 2:
-                self.statusbar.set_status(T("line_no_gaps"))
-                return
-            gaps = gaps[(gaps > valid[0]) & (gaps < valid[-1])]
-            n = gaps.size
-            samples[gaps] = np.interp(gaps, valid, samples[valid])
-        if not n:
-            self.statusbar.set_status(T("line_empty" if erase else "line_no_gaps"))
-            return
-        self._select_active_line(line_id)
-        self.echogram._save_line_undo(line_id)
-        self._on_line_edited(line_id, samples)
-        self.statusbar.set_status(T("line_erased" if erase else "line_filled", n=n))
 
     def _on_surface_line_changed(self, depth_m: float):
         """表线深度变更"""
@@ -735,9 +640,3 @@ class ProcessingMixin:
                 )
         except Exception:
             logger.exception("积分结果叠加到 echogram 失败")
-        # 结果已在右栏 Echo Integration 页预览；仍同步对话框数据源
-
-    # ═══════════════════════════════════════════════════════
-    # 质量检查
-    # ═══════════════════════════════════════════════════════
-

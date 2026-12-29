@@ -208,8 +208,14 @@ def test_reset_analysis_state_resets_project_gui_state():
     host._undo_stack = [("noise_mask", object())]
     host._redo_stack = [("noise_mask", object())]
 
+    host.stats_dialog.schools = object()
+    host.stats_dialog.integration = object()
+    host.stats_dialog.sed_grid = object()
     FileMixin._reset_analysis_state(host)
 
+    assert host.stats_dialog.schools is None
+    assert host.stats_dialog.integration is None
+    assert host.stats_dialog.sed_grid is None
     assert [line.id for line in host.line_manager] == ["zero", "surface"]
     assert host.analysis_region is None
     assert host._analysis_region_enabled is False
@@ -281,18 +287,6 @@ def test_unsaved_changes_prompt_blocks_cancel_and_accepts_save_or_discard(monkey
         lambda *_args, **_kwargs: file_handlers.QMessageBox.Save,
     )
     assert FileMixin._confirm_unsaved_changes(host) is True
-
-
-def test_invalid_config_preserves_current_config(monkeypatch):
-    host = _host()
-    original = host._config
-    monkeypatch.setattr(file_handlers.QFileDialog, "getOpenFileName", lambda *a: ("bad.yaml", ""))
-    monkeypatch.setattr(file_handlers, "load_config", lambda p: {"processing": []})
-    warnings = []
-    monkeypatch.setattr(file_handlers.QMessageBox, "warning", lambda *a: warnings.append(a[-1]))
-    host._open_config()
-    assert host._config is original
-    assert warnings
 
 
 def test_partial_project_load_preserves_current_analysis():

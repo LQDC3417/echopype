@@ -82,9 +82,9 @@ def test_docks_toggle_without_recreating_panels(window):
     assert not window.dock_bottom.isVisible()
     assert window.dock_right.isVisible()
     original_panel = window.property_panel
-    original_variables = window.variable_list
+    files = window.left_panel.file_list
     original_panel.processing.spin_ping_num.setValue(17)
-    original_variables.add_variable("Sv", np.arange(4))
+    window.left_panel.update_survey(["data.raw"], has_data=True)
     # 先把右 dock 收起，让三个 dock 都从隐藏态起测开关
     window.dock_right.toggleViewAction().trigger()
     for dock in docks:
@@ -94,15 +94,16 @@ def test_docks_toggle_without_recreating_panels(window):
         dock.toggleViewAction().trigger()
         assert not dock.isVisible() and not dock.toggleViewAction().isChecked()
     assert window.property_panel is original_panel
-    assert window.variable_list is original_variables
+    assert window.left_panel.file_list is files
     assert original_panel.processing.spin_ping_num.value() == 17
-    np.testing.assert_array_equal(original_variables.get_variable("Sv"), np.arange(4))
+    assert files.item(0).text() == "01  data.raw"
 
 
 def test_shortcuts_unique_and_correct(window):
     shortcuts = [action.shortcut().toString() for action in window.findChildren(QAction) if not action.shortcut().isEmpty()]
     assert len(shortcuts) == len(set(shortcuts))
-    for shortcut in ("Ctrl+O", "Ctrl+Shift+O", "Ctrl+I", "F5"):
+    assert {"Ctrl+Shift+O", "Ctrl+Shift+S"}.isdisjoint(shortcuts)
+    for shortcut in ("Ctrl+O", "Ctrl+S", "Ctrl+I", "F5"):
         assert QKeySequence(shortcut).toString() in shortcuts
 
 
@@ -216,43 +217,30 @@ def test_plot_header_variable_sync_and_region(window, app):
     # 仅原始 Sv 时去噪按钮禁用
     ds_raw = xr.Dataset({
         "Sv": (("ping_time", "range_sample"), np.full((6, 8), -65.0)),
+        "depth": ("range_sample", np.arange(8, dtype=float)),
     })
-    window._update_variable_list(ds_raw)
+    window._apply_sv_to_display(ds_raw, ds_raw.Sv.values)
     assert not card.btn_sv_clean.isEnabled()
     assert card.btn_sv_raw.isChecked()
 
-    # 写入 Sv_corrected 后自动启用，且切换发射字符串信号并与 variable_list 双向同步
-    ds_clean = xr.Dataset({
-        "Sv": (("ping_time", "range_sample"), np.full((6, 8), -65.0)),
-        "Sv_corrected": (("ping_time", "range_sample"), np.full((6, 8), -70.0)),
-    })
-    window._update_variable_list(ds_clean)
+    # 去噪后默认显示校正值，图卡切换只影响显示。
+    ds_clean = ds_raw.assign(Sv_corrected=ds_raw.Sv - 5)
+    window._on_noise_removed(ds_clean)
     assert card.btn_sv_clean.isEnabled()
     assert card.btn_sv_clean.isChecked()
-    assert window.variable_list.currentItem().text() == T("display_sv_corrected")
+    np.testing.assert_array_equal(window.echogram.get_data(), ds_clean.Sv_corrected.values)
 
     card.btn_sv_raw.click()
     assert emitted and emitted[-1] == "Sv"
-    assert window.variable_list.currentItem().text() == T("display_sv_raw")
-    card.btn_sv_clean.click()
-    assert emitted[-1] == "Sv_corrected"
-    assert window.variable_list.currentItem().text() == T("display_sv_corrected")
-
-    np.testing.assert_array_equal(window.echogram.get_data(), ds_clean.Sv_corrected.values)
-    window.variable_list.setCurrentRow(0)
     assert card.btn_sv_raw.isChecked()
     assert card.probe._lbl_sv_cap.text() == T("display_sv_raw")
     np.testing.assert_array_equal(window.echogram.get_data(), ds_clean.Sv.values)
-    window.variable_list.setCurrentRow(1)
+    card.btn_sv_clean.click()
     assert card.btn_sv_clean.isChecked()
     assert card.probe._lbl_sv_cap.text() == T("display_sv_corrected")
     assert emitted == ["Sv", "Sv_corrected"]
-    window._on_variable_selected("Sv")
-    assert window.variable_list.currentRow() == 0 and card.btn_sv_raw.isChecked()
-    card.btn_sv_clean.click()
     np.testing.assert_array_equal(window.echogram.get_data(), ds_clean.Sv_corrected.values)
 
-    window._ds_Sv = ds_clean
     window._surface_depth_m = 2.5
     window._analysis_region_enabled = True
     window._refresh_workbench()
@@ -267,7 +255,8 @@ def test_plot_header_variable_sync_and_region(window, app):
     window._analysis_region_enabled = False
     window._refresh_workbench()
     assert card.region_badge.isHidden() and not card.region_badge.toolTip()
-    window._update_variable_list(ds_raw)
+    window._reset_analysis_state()
+    window._apply_sv_to_display(ds_raw, ds_raw.Sv.values)
     assert not card.btn_sv_clean.isEnabled() and card.btn_sv_raw.isChecked()
     window.pipeline_step.emit(T("pipeline_sv"))
     assert window.statusbar.lbl_step.text() == T("pipeline_sv")
@@ -376,22 +365,33 @@ def test_stats_filter_and_export_zarr(window, app):
     ed.close()
 
 
-def test_data_menu_reopens_collapsed_task_without_losing_inputs(window, app):
+def test_info_opens_full_results(window, app):
+    from src.core.ep_project import EpProject
+
+    project = EpProject()
+    project.schools_df = pd.DataFrame({"school_id": [1]})
+    project.integration_df = pd.DataFrame({"mean_Sv": [-55.]})
+    project.sed_grid_df = pd.DataFrame({"n_targets": [3]})
+    window._restore_project_results(project)
     panel = window.property_panel
-    school = panel._sections[panel.processing.school_group]
-    panel.processing.spin_min_threshold.setValue(-48.0)
-    school.set_expanded(False)
-    window.dock_right.hide()
-    window._ds_Sv = object()
-    window._data_menu_actions["schools"].trigger()
+    panel.show_task("stats")
     app.processEvents()
-    assert window.dock_right.isVisible()
-    assert school.is_expanded()
-    assert panel.processing.spin_min_threshold.value() == -48.0
-    window._data_menu_actions["integration"].trigger()
-    assert panel._tabs.currentIndex() == 1
-    window._data_menu_actions["bottom"].trigger()
-    assert panel._tabs.currentIndex() == 2
+    button = panel.stats.btn_full_results
+    assert button.isVisible() and button.text() == "完整结果表"
+    button.click()
+    dialog = window.stats_dialog
+    assert dialog.isVisible()
+    assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == [
+        T("stats_tab_summary"), T("stats_tab_integration"), T("stats_tab_real_sed")
+    ]
+    assert all(b.isVisible() for b in (dialog.btn_copy, dialog.btn_export, dialog.btn_export_all))
+    tables = (dialog.school_table, dialog.integration_table, dialog.real_sed_table)
+    assert [table.rowCount() for table in tables] == [1, 1, 1]
+    window._clear_schools()
+    assert [table.rowCount() for table in tables] == [0, 1, 1]
+    window._reset_analysis_state()
+    assert all(table.rowCount() == 0 for table in tables)
+    dialog.close()
 
 
 def test_channel_probe_and_toolbar_follow_active_data(window):

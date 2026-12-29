@@ -1,8 +1,10 @@
-from PySide6.QtWidgets import QApplication, QInputDialog, QLabel
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from src.gui.i18n import T, get_language, set_language
+from src.gui.main_window import MainWindow
 
 from src.gui.toolbars import EchogramToolBar, StandardToolBar
-from src.gui.welcome_dialog import WelcomeDialog
-from src.gui.i18n import get_language, set_language
 
 
 def test_echogram_toolbar_keeps_line_selector_and_groups_range_in_popover():
@@ -29,99 +31,58 @@ def test_standard_toolbar_exposes_single_run_all_action():
     assert requests == [True]
 
 
-def test_welcome_dialog_exposes_new_and_open_project_actions():
+@pytest.mark.parametrize("language, titles", [
+    ("zh", ["文件(&F)", "编辑(&E)", "视图(&V)", "线段", "帮助(&H)"]),
+    ("en", ["&File", "&Edit", "&View", "Lines", "&Help"]),
+])
+def test_menus_and_advanced_project_actions(language, titles):
     QApplication.instance() or QApplication([])
-    dialog = WelcomeDialog([])
-
-    assert dialog.new_button.text()
-    assert dialog.open_button.text()
-
-
-def test_welcome_dialog_uses_compact_canvas_start_layout():
-    QApplication.instance() or QApplication([])
-    dialog = WelcomeDialog([])
+    previous = get_language()
     try:
-        assert dialog.objectName() == "welcomeDialog"
-        assert dialog.findChild(QLabel, "welcomeTitle").text() == "欢迎使用"
-        assert dialog.new_button.objectName() == "importRawButton"
-        assert dialog.open_button.objectName() == "openProjectButton"
-        assert dialog.recent_list.objectName() == "recentProjects"
-        assert dialog.recent_list.isHidden()
-        assert not dialog.recent_empty_hint.isHidden()
-        assert dialog.height() < 300
+        set_language(language)
+        window = MainWindow()
+        menus = window.menuBar().actions()
+        assert [a.text() for a in menus] == titles
+        files = menus[0].menu().actions()
+        advanced = next(a.menu() for a in files if a.text() == T("menu_advanced"))
+        assert [a.text() for a in advanced.actions()] == [T("menu_manifest"), T("menu_replay")]
+        for bar in (menus[2].menu(), window.echo_toolbar):
+            assert [a.text() for a in bar.actions()].count(T("reset_view")) == 1
+        window.close()
     finally:
-        dialog.close()
+        set_language(previous)
 
 
-def test_welcome_dialog_empty_state_is_bilingual():
-    QApplication.instance() or QApplication([])
-    previous_language = get_language()
-    try:
-        set_language("en")
-        dialog = WelcomeDialog([])
-        assert dialog.windowTitle() == "Welcome"
-        assert dialog.recent_empty_hint.text() == "No recent projects"
-        dialog.close()
-        set_language("zh")
-        dialog = WelcomeDialog([])
-        assert dialog.windowTitle() == "欢迎使用"
-        assert dialog.recent_empty_hint.text() == "暂无最近项目"
-        dialog.close()
-    finally:
-        set_language(previous_language)
-
-
-def test_line_manager_can_use_active_line_as_reference(monkeypatch):
-    from src.gui.main_window import MainWindow
-
-    QApplication.instance() or QApplication([])
-    references = []
-    monkeypatch.setattr(QInputDialog, "getText", lambda *args: ("Derived", True))
-
-    def get_item(*args):
-        references.extend(args[3])
-        return "", False
-
-    monkeypatch.setattr(QInputDialog, "getItem", get_item)
+def test_manage_lines_reopens_tab_and_focuses_list():
+    app = QApplication.instance() or QApplication([])
     window = MainWindow()
     try:
-        window._show_line_manager()
-        assert "Surface" in references
+        window.show()
+        panel = window.property_panel
+        panel.line_section.set_expanded(False)
+        window.dock_right.hide()
+        app.processEvents()
+        menus = window.menuBar().actions()
+        lines_menu = menus[3].menu()
+        lines_menu.actions()[0].trigger()
+        app.processEvents()
+        assert window.dock_right.isVisible()
+        assert panel._tabs.tabText(panel._tabs.currentIndex()) == T("task_lines")
+        assert panel.line_list.isVisible() and window.focusWidget() is panel.line_list
     finally:
         window.close()
 
 
-def test_line_manager_avoids_reusing_existing_line_id(monkeypatch):
-    from src.gui.main_window import MainWindow
-
+def test_add_line_keeps_unique_id_and_syncs_immediately(monkeypatch):
     QApplication.instance() or QApplication([])
-    monkeypatch.setattr(QInputDialog, "getText", lambda *args: ("New line", True))
-    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("Surface", True))
-    monkeypatch.setattr(QInputDialog, "getDouble", lambda *args: (1.0, True))
-    window = MainWindow()
-    try:
-        window.line_manager.add_line("line_3", "Existing", reference_id="surface")
-        window._show_line_manager()
-        assert window.line_manager.get("line_4").name == "New line"
-    finally:
-        window.close()
-
-
-def test_line_manager_syncs_and_persists_new_line_immediately(monkeypatch):
-    from src.gui.main_window import MainWindow
-
-    QApplication.instance() or QApplication([])
-    monkeypatch.setattr(QInputDialog, "getText", lambda *args: ("Near bottom", True))
-    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("Surface", True))
-    monkeypatch.setattr(QInputDialog, "getDouble", lambda *args: (1.0, True))
     window = MainWindow()
     calls = []
     monkeypatch.setattr(window, "_sync_lines_to_renderer", lambda: calls.append("sync"))
     monkeypatch.setattr(window, "_save_file_state", lambda: calls.append("save"))
     try:
-        window._show_line_manager()
-
-        assert window.line_manager.get("line_2").name == "Near bottom"
+        window.line_manager.add_line("line_3", "Existing", reference_id="surface")
+        window._add_line("Near bottom", "surface", 1.0)
+        assert window.line_manager.get("line_4").name == "Near bottom"
         assert calls == ["sync", "save"]
     finally:
         window.close()

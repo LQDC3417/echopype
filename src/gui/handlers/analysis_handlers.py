@@ -1,78 +1,27 @@
-"""Mixin: 高级分析：质量检查、多频分析、单体目标检测、Sv统计、Transect分段"""
+"""Mixin: 真实单体目标检测与文件信息"""
 
 import logging
 
 from src.gui.i18n import T
-from src.gui.quality_dialog import QualityDialog
-from src.gui.multifreq_dialog import MultifreqDialog
 from PySide6.QtWidgets import QMessageBox
 
 from src.gui.workers import (
     guard_line_result,
     MultiFileRealSedWorker,
-    MultifreqAnalysisWorker,
-    QualityCheckWorker,
     RealSedWorker,
-    SvStatsWorker,
-    TransectSplitWorker,
 )
 
 logger = logging.getLogger(__name__)
 
 
 class AnalysisMixin:
-    """高级分析：质量检查、多频分析、单体目标检测、Sv统计、Transect分段"""
+    """真实单体目标检测与文件信息"""
 
     def _on_real_sed_params_changed(self, _params):
         if self._ds_Sv is not None and (
             self._echodata is not None or getattr(self, "_current_raw_files", None)
         ):
             self._schedule_parameter_apply("real_sed", self._run_real_sed)
-
-    def _run_quality_check(self):
-        """运行数据质量检查"""
-        if self._ds_Sv is None:
-            QMessageBox.warning(self, T("dialog_warning"), T("msg_load_data_first"))
-            return
-        self.statusbar.show_progress(T("msg_quality_checking"))
-        worker = QualityCheckWorker(self._get_analysis_ds(), self._bottom_line)
-        worker.progress.connect(self.statusbar.set_status)
-        if not self._start_worker(worker, self._on_quality_done):
-            return
-
-    def _on_quality_done(self, result):
-        """质量检查完成 → 弹窗显示结果"""
-        self.statusbar.hide_progress()
-        dialog = QualityDialog(self)
-        dialog.load_results(result.get("sv", {}), result.get("bottom"))
-        dialog.exec()
-
-    # ═══════════════════════════════════════════════════════
-    # 多频分析
-    # ═══════════════════════════════════════════════════════
-
-    def _run_multifreq_analysis(self):
-        """运行多频率分析"""
-        if self._ds_Sv is None or self._config is None:
-            QMessageBox.warning(self, T("dialog_warning"), T("msg_load_data_first"))
-            return
-        self.statusbar.show_progress(T("msg_multifreq_analyzing"))
-        # 多频比较只使用原始全通道数据，不混入单通道去噪与人工标注。
-        worker = MultifreqAnalysisWorker(self._ds_Sv_all, self._config)
-        worker.progress.connect(self.statusbar.set_status)
-        if not self._start_worker(worker, self._on_multifreq_done):
-            return
-
-    def _on_multifreq_done(self, result):
-        """多频分析完成 → 弹窗显示结果"""
-        self.statusbar.hide_progress()
-        dialog = MultifreqDialog(self)
-        dialog.load_results(result["channel_summary"], result.get("freq_comparison"))
-        dialog.exec()
-
-    # ═══════════════════════════════════════════════════════
-    # 单体目标检测
-    # ═══════════════════════════════════════════════════════
 
     def _get_sed_region_boundaries(self):
         """解析当前活动区域在合并 Echogram 全局 ping 上的深度边界。"""
@@ -168,54 +117,6 @@ class AnalysisMixin:
         self.echogram.set_single_targets(targets_df)
         self.statusbar.set_status(T("msg_real_sed_done", n=n))
         self._show_stats()
-
-    # ═══════════════════════════════════════════════════════
-    # Sv 统计摘要
-    # ═══════════════════════════════════════════════════════
-
-    def _run_sv_stats(self):
-        """Sv 统计摘要"""
-        if self._ds_Sv is None:
-            QMessageBox.warning(self, T("dialog_warning"), T("msg_load_data_first"))
-            return
-        self.statusbar.show_progress(T("msg_sv_stats"))
-        worker = SvStatsWorker(self._get_analysis_ds())
-        worker.progress.connect(self.statusbar.set_status)
-        if not self._start_worker(worker, self._on_sv_stats_done):
-            return
-
-    def _on_sv_stats_done(self, result):
-        self.statusbar.hide_progress()
-        if result is None or result.empty:
-            QMessageBox.information(self, T("msg_sv_stats_title"), T("msg_no_sv_stats"))
-            return
-        lines = [f"═══ {T('msg_sv_stats_title')} ═══\n"]
-        for _, row in result.iterrows():
-            lines.append(f"Transect {row.get('transect_id', '?')}: {row.get('n_pings', 0)} pings")
-            lines.append(f"  {T('msg_mean')}: {row.get('mean_sv', 0):.1f} dB, {T('msg_median')}: {row.get('median_sv', 0):.1f} dB")
-            lines.append(f"  {T('msg_p5_p95')}: [{row.get('p5_sv', 0):.1f}, {row.get('p95_sv', 0):.1f}] dB")
-            lines.append(f"  NaN: {row.get('nan_ratio', 0):.1%}")
-        QMessageBox.information(self, T("msg_sv_stats_title"), "\n".join(lines))
-
-    # ═══════════════════════════════════════════════════════
-    # Transect 分段
-    # ═══════════════════════════════════════════════════════
-
-    def _run_transect_split(self):
-        """Transect 分段"""
-        if self._ds_Sv is None:
-            QMessageBox.warning(self, T("dialog_warning"), T("msg_load_data_first"))
-            return
-        self.statusbar.show_progress(T("msg_transect_split"))
-        worker = TransectSplitWorker(self._get_analysis_ds())
-        worker.progress.connect(self.statusbar.set_status)
-        if not self._start_worker(worker, self._on_transect_split_done):
-            return
-
-    def _on_transect_split_done(self, result):
-        self.statusbar.hide_progress()
-        n = result.get("n_transects", 0)
-        QMessageBox.information(self, T("msg_transect_split"), T("msg_transect_split_done", n=n))
 
     def _update_file_info(self, ds_Sv):
         """更新状态栏文件信息"""

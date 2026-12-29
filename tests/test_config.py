@@ -66,4 +66,5 @@ def test_packaged_presets_are_available():
     with PRESETS_FILE.open("r", encoding="utf-8") as handle:
         presets = yaml.safe_load(handle)["presets"]
 
-    assert {"reservoir", "river", "ocean", "default"} <= presets.keys()
+    assert set(presets) == {"reservoir", "default"}
+    assert all("density" not in preset for preset in presets.values())

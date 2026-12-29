@@ -121,8 +121,6 @@ class ModeSegmentedWidget(QFrame):
 class MainToolBar(QToolBar):
     open_clicked = Signal()
     open_project_clicked = Signal()
-    open_config_clicked = Signal()
-    save_config_clicked = Signal()
     run_clicked = Signal()
     undo_clicked = Signal()
     redo_clicked = Signal()
@@ -132,9 +130,6 @@ class MainToolBar(QToolBar):
     draw_line_requested = Signal()
     colormap_changed = Signal(str, float, float)
     reset_view_clicked = Signal()
-    fit_view_clicked = Signal()
-    prev_file_clicked = Signal()
-    next_file_clicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__("Main", parent)
@@ -186,14 +181,11 @@ class MainToolBar(QToolBar):
         self.draw_line_action.triggered.connect(self.draw_line_requested)
         self.addAction(self.draw_line_action)
         self.widgetForAction(self.draw_line_action).setToolButtonStyle(Qt.ToolButtonIconOnly)
-        reset = QAction(icon("reset"), T("toolbar_reset"), self)
+        reset = QAction(icon("reset"), T("reset_view"), self)
         reset.triggered.connect(self.reset_view_clicked)
         self.addAction(reset)
         self.widgetForAction(reset).setToolButtonStyle(Qt.ToolButtonIconOnly)
 
-        fit = self._act("toolbar_fit", "fit_view", self.fit_view_clicked)
-        self.addAction(fit)
-        self.widgetForAction(fit).setToolButtonStyle(Qt.ToolButtonIconOnly)
         self.addSeparator()
 
         self.display_popover = DisplayPopover(self)
