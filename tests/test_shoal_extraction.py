@@ -16,6 +16,20 @@ from src.core.shoal_extraction import (
 from src.core.sed import aggregate_targets_to_grid
 
 
+def test_shoal_mean_and_max_with_missing_samples():
+    ds = xr.Dataset(
+        {"Sv": (("ping_time", "range_sample"), [[-40., -60., np.nan], [np.nan] * 3])},
+        coords={"ping_time": [0, 1], "depth": ("range_sample", [2., 3., 4.])},
+    )
+    result = ShoalExtractionResult(
+        [ShoalGroup(i, [Segment(2., 4., i)]) for i in range(2)],
+        np.ones((2, 3), dtype=bool), np.array([[1] * 3, [2] * 3]),
+    )
+    df = shoals_to_dataframe(result, ds)
+    np.testing.assert_allclose(df.mean_sv, [-42.96708622, np.nan])
+    np.testing.assert_allclose(df.max_sv, [-40., np.nan])
+
+
 @pytest.fixture
 def mock_ds_Sv_with_shoals():
     """创建带鱼群的模拟数据"""

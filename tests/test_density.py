@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 import xarray as xr
 
 from src.core.density import (
@@ -90,3 +91,32 @@ def test_abc_keeps_last_valid_sample_when_ping_has_nan_tail():
                     coords={"ping_time": [0], "echo_range": ("range_sample", [1., 2., 3., np.nan])})
     complete_grid = ds.assign_coords(echo_range=("range_sample", [1., 2., 3., 4.]))
     np.testing.assert_allclose(calculate_abc(ds, {}).abc, calculate_abc(complete_grid, {}).abc)
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_summary_linear_mean_preserves_db_distribution_and_missing_transect():
+    ds = _make_ds_sv(2, 3)
+    ds["Sv"][:] = [[-40., -60., np.nan], [np.nan] * 3]
+    df = sv_statistics_summary(ds, np.array([0, 1]))
+    cols = ["mean_sv", "median_sv", "std_sv", "min_sv", "p5_sv", "p25_sv",
+            "p75_sv", "p95_sv", "max_sv"]
+    np.testing.assert_allclose(df.loc[0, cols], [-42.96708622, -50, 10, -60, -59, -55, -45, -41, -40])
+    assert df.loc[1, cols].isna().all()
+    assert df.loc[1, "nan_ratio"] == 1
+    ds["Sv"][:] = -4000.  # 线性功率下溢为零
+    assert np.isnan(sv_statistics_summary(ds).loc[0, "mean_sv"])
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+@pytest.mark.parametrize("shared_range", [True, False])
+def test_abc_requires_finite_sample_and_thickness_at_same_position(shared_range):
+    ds = _make_ds_sv(3, 3)
+    ds["Sv"][:] = [[np.nan] * 3, [np.nan, np.nan, -40.], [-40., np.nan, -50.]]
+    ds["echo_range"][:] = [1., 3., np.nan]
+    if shared_range:
+        ds["echo_range"] = ds.echo_range.isel(ping_time=0, drop=True)
+    np.testing.assert_allclose(calculate_abc(ds, {}).abc, [np.nan, np.nan, 2e-4])
+    ds["Sv"][:] = np.nan
+    assert calculate_abc(ds, {}).abc.isna().all()
+    ds["echo_range"][:] = np.nan
+    assert calculate_abc(ds, {}).abc.isna().all()

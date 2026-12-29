@@ -27,10 +27,19 @@ def squeeze_sv(sv: np.ndarray) -> np.ndarray:
 def sv_to_linear(Sv: np.ndarray) -> np.ndarray:
     """将 Sv(dB) 转换为线性值，NaN 保留为 NaN。
 
-    注意：下游使用 np.nansum 时，NaN 区域贡献为零（与旧行为一致），
-    但 np.mean/np.median 等会正确排除 NaN 区域。
+    注意：下游使用 np.nansum 时，NaN 区域贡献为零，计算均值前应排除缺测。
     """
     return np.where(np.isfinite(Sv), 10.0 ** (Sv / 10.0), np.nan)
+
+
+def linear_mean_sv_db(values) -> float:
+    """有限 Sv 样本在线性域求均值后转回 dB，无有效功率时返回 NaN。"""
+    values = np.asarray(values, dtype=np.float64)
+    finite = values[np.isfinite(values)]
+    if not finite.size:
+        return np.nan
+    power = np.mean(sv_to_linear(finite))
+    return float(10 * np.log10(power)) if power > 0 else np.nan
 
 
 def get_sv_array(ds_Sv: xr.Dataset, source: str | None = None) -> np.ndarray:

@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from src.core.utils import get_sv_array, sv_to_linear
+from src.core.utils import get_sv_array, linear_mean_sv_db, sv_to_linear
 
 logger = logging.getLogger("fish_acoustics")
 
@@ -86,14 +86,15 @@ def calculate_abc(
     Returns
     -------
     pd.DataFrame
-        包含 ping_idx, ping_time, abc 的 DataFrame
+        包含 ping_idx, ping_time, abc 的 DataFrame。没有有效 Sv 与厚度配对的 ping 为 NaN。
     """
     Sv = get_sv_array(ds_Sv)
     dr = _get_depth_resolution(ds_Sv)
 
-    # 积分: ABC = ∫ Sv_linear × dr（单一来源 abc_integral）
-    integrated = abc_integral(sv_to_linear(Sv), dr, axis=1)
-    abc = integrated
+    # nansum 对全缺测返回零，须先区分缺测与真实零散射。
+    valid = np.isfinite(Sv) & np.isfinite(dr)
+    integrated = abc_integral(sv_to_linear(Sv), np.where(valid, dr, np.nan), axis=1)
+    abc = np.where(valid.any(axis=1), integrated, np.nan)
 
     ping_time = ds_Sv["ping_time"].values
 
@@ -103,7 +104,7 @@ def calculate_abc(
         "abc": abc,
     })
 
-    logger.info(f"ABC 计算完成: mean={np.nanmean(abc):.6f} m²/m²")
+    logger.info("ABC 计算完成: mean=%.6f m²/m²", df["abc"].mean())
     return df
 
 
@@ -124,7 +125,8 @@ def sv_statistics_summary(
     Returns
     -------
     pd.DataFrame
-        每行一个 transect，包含 mean, median, std, p5, p25, p75, p95
+        每行一个 transect。mean_sv 在线性域求均值后转回 dB，std_sv、分位数
+        和极值在 dB 域计算。全缺测 transect 保留行，Sv 统计量为 NaN。
     """
     Sv = get_sv_array(ds_Sv)  # (n_pings, n_samples)
 
@@ -136,22 +138,23 @@ def sv_statistics_summary(
         sv_t = Sv[transect_ids == tid, :]
         sv_valid = sv_t[np.isfinite(sv_t)]
 
-        if len(sv_valid) == 0:
-            continue
+        quantiles = (np.percentile(sv_valid, [0, 5, 25, 50, 75, 95, 100])
+                     if sv_valid.size else np.full(7, np.nan))
+        minimum, p5, p25, median, p75, p95, maximum = quantiles
 
         records.append({
             "transect_id": int(tid),
             "n_pings": int((transect_ids == tid).sum()),
-            "mean_sv": float(np.mean(sv_valid)),
-            "median_sv": float(np.median(sv_valid)),
-            "std_sv": float(np.std(sv_valid)),
-            "p5_sv": float(np.percentile(sv_valid, 5)),
-            "p25_sv": float(np.percentile(sv_valid, 25)),
-            "p75_sv": float(np.percentile(sv_valid, 75)),
-            "p95_sv": float(np.percentile(sv_valid, 95)),
-            "min_sv": float(np.min(sv_valid)),
-            "max_sv": float(np.max(sv_valid)),
-            "nan_ratio": float(np.isnan(sv_t).sum() / sv_t.size),
+            "mean_sv": linear_mean_sv_db(sv_valid),
+            "median_sv": median,
+            "std_sv": float(np.std(sv_valid)) if sv_valid.size else np.nan,
+            "p5_sv": p5,
+            "p25_sv": p25,
+            "p75_sv": p75,
+            "p95_sv": p95,
+            "min_sv": minimum,
+            "max_sv": maximum,
+            "nan_ratio": float(np.isnan(sv_t).sum() / sv_t.size) if sv_t.size else np.nan,
         })
 
     result = pd.DataFrame(records)
