@@ -29,7 +29,7 @@ from src.gui.status_bar import MainStatusBar
 from src.gui.toolbars import MainToolBar, MouseMode
 from src.gui.plot_card import EchogramPlotCard, SedEchogramPlotCard
 from src.gui.empty_state import EmptyStateWidget
-from src.gui.workers import MergeFilesWorker
+from src.gui.workers import VerifyProjectRawWorker
 from src.viz.opengl_renderer import EchogramRenderer
 from src.viz.sed_echogram import SedEchogramRenderer
 from src.core.lines import LineManager
@@ -382,36 +382,7 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
 
     def _open_recent(self, path: str):
         """打开最近列表中的项目"""
-        # 当前任务仍运行时拒绝切换，不能阻塞 UI 或丢弃 QThread 引用。
-        if self._current_worker is not None and self._current_worker.isRunning():
-            self.statusbar.set_status("请等待当前后台任务完成后再切换项目")
-            return
-        if not self._confirm_unsaved_changes():
-            return
-        self._current_worker = None
-        try:
-            from src.gui.handlers.file_handlers import _save_recent
-            from src.core.ep_project import EpProject
-
-            proj = EpProject.load(Path(path))
-            all_ok, missing = proj.verify_raw_files()
-            if not all_ok:
-                missing_list = "\n".join(str(p) for p in missing[:20])
-                QMessageBox.critical(
-                    self, T("dialog_error"),
-                    T("msg_project_raw_missing", files=missing_list)
-                )
-                return
-
-            self.statusbar.show_progress(T("msg_loading_files", n=len(proj.raw_files)))
-            worker = MergeFilesWorker(proj.raw_files, proj.config)
-            worker.progress.connect(self.statusbar.set_status)
-            worker.progress_num.connect(self.statusbar.set_progress_value)
-            if not self._start_worker(worker, lambda ds: self._on_project_loaded(ds, proj, Path(path))):
-                return
-            _save_recent(str(path))
-        except Exception as e:
-            QMessageBox.critical(self, T("dialog_error"), f"{e}")
+        self._open_project_path(path)
 
     def _register_dock_view_actions(self):
         """将各 Dock 的显示/隐藏切换加入视图菜单"""
@@ -1023,12 +994,12 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self.statusbar.set_status(f"{T('dialog_error')}: {summary[:180]}")
         self._append_error_message(msg)
 
-    def _release_worker(self, worker) -> None:
+    def _release_worker(self, worker, after_release=None) -> None:
         """在线程真正停止后释放引用，避免连续处理积累后台线程对象。"""
         if worker is not self._current_worker:
             return
         if hasattr(worker, "isRunning") and worker.isRunning():
-            QTimer.singleShot(50, lambda active=worker: self._release_worker(active))
+            QTimer.singleShot(50, lambda: self._release_worker(worker, after_release))
             return
         if self._close_pending:
             self._complete_deferred_close(worker)
@@ -1040,12 +1011,18 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         if hasattr(self, "property_panel"):
             self.property_panel.processing.setEnabled(True)
         self._refresh_workbench()
+        if after_release is not None and not self._closing:
+            after_release()
 
     def _connect_latest_worker(self, worker, finished=None):
         """只接受当前 Worker 的结果，避免旧参数任务覆盖新结果。"""
         if finished is not None:
             def on_finished(result, w=worker):
                 if w is not self._current_worker:
+                    return
+                # 校验在 run() 内发出结果。等线程实际退出并释放后才能启动合并。
+                if isinstance(w, VerifyProjectRawWorker):
+                    self._release_worker(w, lambda: finished(result))
                     return
                 try:
                     if not self._closing:

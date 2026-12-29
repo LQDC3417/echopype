@@ -395,6 +395,59 @@ class EpProject:
     # 完整性检查
     # ═══════════════════════════════════════════════════════
 
+    def find_missing_raw_files(self) -> list[Path]:
+        """仅检查路径，供打开项目时快速定位缺失录音。"""
+        return [path for path in self.raw_files if not path.is_file()]
+
+    def relocate_raw_files(self, search_dir: Path) -> tuple[int, list[Path]]:
+        """只在所选目录及同名父目录查找，保留原校验和，不写项目文件。"""
+        relocated = 0
+        missing = []
+        occupied = set(self.raw_files)
+        for index, path in enumerate(self.raw_files):
+            if path.is_file():
+                continue
+            candidates = [search_dir / path.name]
+            if path.parent.name and path.parent.name != "..":
+                candidates.append(search_dir / path.parent.name / path.name)
+            for candidate in candidates:
+                if not candidate.is_file():
+                    continue
+                new_path = candidate.resolve()
+                # 不让不同位置的同名录音共用路径、覆盖彼此的校验和。
+                if new_path in occupied:
+                    continue
+                occupied.add(new_path)
+                self.raw_files[index] = new_path
+                if str(path) in self.raw_checksums:
+                    self.raw_checksums[str(new_path)] = self.raw_checksums.pop(str(path))
+                relocated += 1
+                break
+            else:
+                missing.append(path)
+        return relocated, missing
+
+    def classify_raw_files(self, progress_cb=None) -> tuple[list[Path], list[Path]]:
+        """先检查全部路径，再逐个校验有记录的录音，分别报告缺失和内容变化。"""
+        absent = set(self.find_missing_raw_files())
+        missing, mismatched = [], []
+        total = len(self.raw_files)
+        for index, path in enumerate(self.raw_files, 1):
+            if progress_cb is not None:
+                progress_cb(index, total, path.name)
+            if path in absent:
+                missing.append(path)
+                continue
+            checksum = self.raw_checksums.get(str(path))
+            if checksum:
+                try:
+                    if _md5(path) != checksum:
+                        mismatched.append(path)
+                except FileNotFoundError:
+                    # 移动硬盘可能在预检和实际读取之间断开。
+                    missing.append(path)
+        return missing, mismatched
+
     def verify_raw_files(self) -> tuple[bool, list[Path]]:
         """检查所有 .raw 文件是否存在且校验和匹配。
 

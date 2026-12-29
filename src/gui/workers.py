@@ -149,6 +149,38 @@ class ComputeSvWorker(QThread):
             self.error.emit(traceback.format_exc())
 
 
+class VerifyProjectRawWorker(QThread):
+    """逐文件校验原录音，避免在界面线程读取大文件。"""
+
+    finished = Signal(object)
+    error = Signal(str)
+    progress = Signal(str)
+    progress_num = Signal(int, int)
+
+    def __init__(self, project):
+        super().__init__()
+        self.project = project
+
+    def _report_progress(self, cur, total, name):
+        if self.isInterruptionRequested():
+            raise InterruptedError
+        self.progress.emit(T("msg_verifying_raw", cur=cur, total=total, name=name))
+        self.progress_num.emit(cur - 1, total)
+
+    def run(self):
+        if self.isInterruptionRequested():
+            return
+        try:
+            result = self.project.classify_raw_files(self._report_progress)
+            if not self.isInterruptionRequested():
+                total = len(self.project.raw_files)
+                self.progress_num.emit(total, total)
+                self.finished.emit(result)
+        except Exception as exc:
+            if not self.isInterruptionRequested():
+                self.error.emit(T("msg_verify_raw_failed", reason=str(exc)))
+
+
 class MergeFilesWorker(QThread):
     """多文件合并加载 — 对齐拼接成一个 echogram
 
@@ -203,7 +235,7 @@ class MergeFilesWorker(QThread):
                         traceback=traceback.format_exc(),
                     )
                 )
-                self.progress.emit(f"文件失败: {path.name} ({stage})")
+                self.progress.emit(T("msg_raw_failed", cur=i + 1, total=total, name=path.name))
                 self.progress_num.emit(i + 1, total)
                 continue
 
@@ -213,7 +245,7 @@ class MergeFilesWorker(QThread):
             single_echodata = echodata
             self.progress_num.emit(i + 1, total)
             # 只发送轻量进度，不把完整 Dataset 交给主线程做增量 vstack。
-            self.progress.emit(f"文件完成: {path.name} [{i + 1}/{total}]")
+            self.progress.emit(T("msg_raw_loaded", cur=i + 1, total=total, name=path.name))
 
         if self.isInterruptionRequested():
             return
@@ -223,7 +255,7 @@ class MergeFilesWorker(QThread):
                 f"{item.path} [{item.stage}]: {item.error}\n{item.traceback}"
                 for item in failed_files
             )
-            self.error.emit(f"所有 raw 文件均处理失败\n{details}")
+            self.error.emit(f"{details}\n{T('msg_raw_all_failed')}")
             return
 
         try:

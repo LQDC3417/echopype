@@ -594,7 +594,80 @@ _TEXTS = {
     "msg_no_project": {"zh": "当前没有项目可保存（请先新建项目）", "en": "No project to save (create a new project first)"},
     "msg_project_saved": {"zh": "项目已保存: {path}", "en": "Project saved: {path}"},
     "msg_project_opened": {"zh": "项目已打开: {name}", "en": "Project opened: {name}"},
-    "msg_project_raw_missing": {"zh": "无法打开项目：以下原始文件不存在或已移动：\n{files}\n\n请恢复文件位置后重试。", "en": "Cannot open project: following raw files missing or moved:\n{files}\n\nRestore file locations and retry."},
+    "msg_project_busy": {
+        "zh": "请等待当前后台任务完成后再切换项目",
+        "en": "Wait for the current task to finish before switching projects.",
+    },
+    "raw_locate_title": {"zh": "定位 RAW 文件", "en": "Locate RAW files"},
+    "raw_locate_button": {"zh": "选择文件夹…", "en": "Locate folder…"},
+    "raw_locate_prompt": {
+        "zh": "缺少 {n} 个 RAW 文件。请选择录音所在文件夹或其上一级目录。",
+        "en": "{n} RAW file(s) missing. Select the recording folder or its parent.",
+    },
+    "raw_locate_retry": {
+        "zh": "在 {folder} 中仍未找到以下 {n} 个 RAW 文件。请选择其他文件夹或取消。",
+        "en": "{n} RAW file(s) still missing in {folder}. Choose another folder or cancel.",
+    },
+    "msg_verify_project": {"zh": "正在校验 RAW 文件…", "en": "Verifying RAW files…"},
+    "msg_verifying_raw": {
+        "zh": "[{cur}/{total}] 校验 {name}",
+        "en": "[{cur}/{total}] Verifying {name}",
+    },
+    "msg_verify_raw_failed": {
+        "zh": "RAW 校验失败，请检查读取权限后重试。{reason}",
+        "en": "RAW verification failed. Check read access and retry. {reason}",
+    },
+    "msg_raw_loaded": {"zh": "[{cur}/{total}] 已加载 {name}", "en": "[{cur}/{total}] Loaded {name}"},
+    "msg_raw_failed": {
+        "zh": "[{cur}/{total}] 加载失败 {name}",
+        "en": "[{cur}/{total}] Failed to load {name}",
+    },
+    "msg_raw_all_failed": {
+        "zh": "全部 RAW 加载失败，请检查录音和校准配置。详见消息面板。",
+        "en": "No RAW files loaded. Check recordings and calibration. See Messages.",
+    },
+    "msg_project_load_failed": {
+        "zh": "无法打开项目 {path}\n{reason}\n请检查项目文件和读取权限。",
+        "en": "Cannot open project {path}\n{reason}\nCheck the project file and read access.",
+    },
+    "msg_project_raw_missing": {
+        "zh": "缺少 {n} 个 RAW 文件，请重新连接磁盘或重新打开项目定位文件。\n{files}",
+        "en": "{n} RAW file(s) missing. Reconnect the drive or reopen to locate them.\n{files}",
+    },
+    "msg_project_raw_mismatch": {
+        "zh": "{n} 个 RAW 文件的 MD5 校验和不匹配。请恢复原始录音后重试，或用新录音新建项目。\n{files}",
+        "en": "RAW checksum mismatch (MD5) for {n} file(s). Restore the original recordings "
+              "or start a new project with these files.\n{files}",
+    },
+    "msg_project_partial": {
+        "zh": "部分 RAW 加载失败，已保留当前项目。请在消息面板检查文件和校准错误。",
+        "en": "Some RAW files failed. Project unchanged. Check files and calibration in Messages.",
+    },
+    "msg_project_channel_missing": {
+        "zh": "项目未切换。校准数据缺少通道 {channel}，请核对原始录音和通道设置。",
+        "en": "Project unchanged. Missing channel {channel}. Check recordings and settings.",
+    },
+    "msg_project_mask_mismatch": {
+        "zh": "项目未切换。掩膜尺寸与数据不符，请核对 RAW 文件和合并网格后重新导入。",
+        "en": "Project unchanged. Mask size differs. Check RAW files and merge grid.",
+    },
+    "msg_project_noise_policy": {
+        "zh": "旧项目未记录去噪策略。请在重算设置中选择去噪策略后再重算。",
+        "en": "Legacy project. Select a noise removal policy before replay.",
+    },
+    "msg_project_stale": {
+        "zh": "历史结果待核验，请在导出前重算。",
+        "en": "Historical results. Recompute before export.",
+    },
+    "msg_channel_stale": {
+        "zh": "通道 {channel} 的结果待重算，请重算后再导出。",
+        "en": "Channel {channel} has stale results. Recompute before export.",
+    },
+    "msg_channel_active": {"zh": "当前通道 {channel}", "en": "Active channel {channel}"},
+    "msg_project_relocated": {
+        "zh": "已重新定位 {n} 个 RAW 文件，请保存 .ep 项目。",
+        "en": "Relocated {n} RAW file(s). Save the .ep project.",
+    },
     "msg_import_first": {"zh": "请先导入文件", "en": "Please import files first"},
     "msg_detect_schools_first": {"zh": "请先检测鱼群", "en": "Please detect schools first"},
     "msg_bottom_manually_edited": {"zh": "底线已手动编辑，跳过自动检测", "en": "Bottom manually edited, skipping auto-detect"},
