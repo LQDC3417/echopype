@@ -115,6 +115,7 @@ def test_saved_snapshot_reopens_with_mask_and_unverified_results(qapp, tmp_path)
 
 def test_channel_switch_uses_channel_data_and_clears_old_overlays(qapp):
     import numpy as np
+    import pandas as pd
     import xarray as xr
 
     from src.gui.main_window import MainWindow
@@ -130,12 +131,14 @@ def test_channel_switch_uses_channel_data_and_clears_old_overlays(qapp):
     try:
         window._apply_sv_to_display(ds, ds.Sv.values)
         window.echogram._grid_cells = [{}]
-        window.echogram._single_targets = np.array([[0., 0.]])
+        targets = pd.DataFrame([dict(ping_idx=0, sample_idx=0, ts_db=-42.)])
+        window.echogram.set_single_targets(targets)
+        assert window.sed_echogram.get_data() is targets
 
         window._activate_channel("B")
         np.testing.assert_array_equal(window.echogram.get_data(), ds.Sv.sel(channel="B").values)
         assert window.echogram._grid_cells is None
-        assert window.echogram._single_targets is None
+        assert window.sed_echogram.get_data() is None
 
         window._noise_mask_manual = np.array([[True, False], [False, False]])
         window._activate_channel("A")

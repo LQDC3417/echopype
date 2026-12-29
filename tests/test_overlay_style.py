@@ -95,19 +95,24 @@ def test_shared_strokes_and_limits(app, monkeypatch):
     assert sv._grid_alpha == 0.
 
 
-def test_pills_crosses_and_native_cleanup(app, monkeypatch):
+def test_grid_pills_target_forwarding_and_native_cleanup(app, monkeypatch):
     sv = gl.EchogramRenderer()
     sv.resize(800, 400)
     sv.set_data(np.full((40, 20), -50.))
     sv.set_grid_data(pd.DataFrame([dict(ping_start=1, ping_end=30, depth_start=1,
                                        depth_end=15, mean_Sv=-45.3)]))
-    sv.set_single_targets(pd.DataFrame(dict(ping_idx=[4, 8], sample_idx=[2, 3])))
     sv.set_show_overlay_text(False)
     sv.set_linked_crosshair(2, 3)
     events = Mock()
     for name, func in vars(gl).items():
         if name.startswith("gl") and callable(func):
             monkeypatch.setattr(gl, name, getattr(events, name))
+    targets = pd.DataFrame(dict(ping_idx=[4, 8], sample_idx=[2, 3]))
+    received = []
+    sv.targets_changed.connect(received.append)
+    sv.set_single_targets(targets)
+    assert len(received) == 1 and received[0] is targets
+    events.glDrawArrays.assert_not_called()
     factory = Mock(return_value=events.painter)
     factory.TextAntialiasing = QPainter.TextAntialiasing
     factory.Antialiasing = QPainter.Antialiasing
@@ -123,11 +128,9 @@ def test_pills_crosses_and_native_cleanup(app, monkeypatch):
             < names.index("painter.end"))
     events.painter.setBrush.assert_called_once_with(QColor(255, 255, 255, 224))
     assert events.painter.drawText.call_args.args[-1] == "-45.3"
-    assert events.glDrawArrays.call_args_list == [call(gl.GL_LINES, 0, 8)] * 2
-    vertices = sv._target_vertices
     sv.set_grid_labels_visible(False)
     sv.paintGL()
-    assert sv._target_vertices is vertices
+    events.glDrawArrays.assert_not_called()
     assert events.painter.drawRoundedRect.call_count == 1
     assert events.painter.drawText.call_count == 1
     sv.close()

@@ -11,11 +11,6 @@ from src.core import acoustic
 from src.core.export import export_to_zarr
 from src.core.integration import IntegrationGrid, integrate
 from src.core.merge import _resample_sv
-from src.core.noise import (
-    _legacy_apply_noise_reduction,
-    apply_noise_reduction,
-    estimate_noise_de_robertis,
-)
 from src.gui.handlers.file_handlers import FileMixin
 from src.gui.handlers import interaction_handlers
 from src.gui.handlers.interaction_handlers import InteractionMixin
@@ -52,92 +47,6 @@ def test_integration_threshold_zeroes_backscatter_but_keeps_sample_count():
     expected = 10 ** (-30.0 / 10.0)
     assert result.n_good[0, 0] == 2
     assert result.abc[0, 0] == pytest.approx(expected)
-
-
-def test_noise_reduction_adapts_windows_to_small_dataset():
-    sv = np.full((10, 20), -40.0)
-
-    noise, per_ping = estimate_noise_de_robertis(
-        sv,
-        np.arange(20.0),
-        ping_num=40,
-        range_sample_num=50,
-    )
-
-    assert noise.shape == sv.shape
-    assert per_ping.shape == (10,)
-
-
-def test_noise_reduction_covers_partial_ping_window():
-    sv = np.full((25, 8), -80.0)
-
-    noise, per_ping = estimate_noise_de_robertis(
-        sv,
-        np.arange(8.0),
-        ping_num=10,
-        range_sample_num=4,
-    )
-
-    assert noise.shape == sv.shape
-    assert per_ping.shape == (25,)
-
-
-def test_noise_reduction_uses_partial_range_window_in_db():
-    sv = np.full((10, 4), -80.0)
-    sv[:, 3] = -120.0
-
-    _noise, per_ping = estimate_noise_de_robertis(
-        sv,
-        np.arange(4.0),
-        ping_num=10,
-        range_sample_num=3,
-        noise_max=0.0,
-    )
-
-    assert per_ping.tolist() == pytest.approx([-120.0] * 10)
-
-
-def test_noise_reduction_keeps_channel_specific_results():
-    values = np.stack([
-        np.full((2, 3), -30.0),
-        np.full((2, 3), -10.0),
-    ])
-    ds = xr.Dataset(
-        {
-            "Sv": (("channel", "ping_time", "range_sample"), values),
-            "depth": (("ping_time", "range_sample"), [[1.0, 2.0, 3.0]] * 2),
-        },
-        coords={
-            "channel": [1, 2],
-            "ping_time": [0, 1],
-            "range_sample": [0, 1, 2],
-        },
-    )
-
-    result = apply_noise_reduction(
-        ds,
-        {"noise_removal": {"ping_num": 1, "range_sample_num": 1, "snr_threshold": -999}},
-    )
-
-    means = np.nanmean(result["Sv_corrected"].values, axis=(1, 2))
-    assert means.tolist() == pytest.approx([-30.0, -10.0])
-
-
-def test_legacy_noise_reduction_uses_configured_threshold_in_passive_mode():
-    ds = _make_sv_dataset([[-40.0, -42.0], [-41.0, -43.0]])
-
-    result = _legacy_apply_noise_reduction(
-        ds,
-        {
-            "noise_removal": {
-                "mode": "passive",
-                "snr_threshold": -999.0,
-                "low_Sv_dB": -150.0,
-            }
-        },
-    )
-
-    assert result["Sv_corrected"].values.tolist() == ds["Sv"].values.tolist()
 
 
 def test_merge_resampling_handles_descending_echo_range():

@@ -68,14 +68,11 @@ from OpenGL.GL import (
     glOrtho,
     glPixelStorei,
     glPopClientAttrib,
-    glPopMatrix,
     glPushClientAttrib,
-    glPushMatrix,
     glScissor,
     glTexCoord2f,
     glTexImage2D,
     glTexParameteri,
-    glTranslatef,
     glVertex2f,
     glVertexPointer,
     glViewport,
@@ -106,7 +103,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
     line_undo_recorded = Signal(str, object)  # line_id, snapshot copy
     line_undone = Signal(str, object)  # line_id, redo snapshot copy
     line_redone = Signal(str, object)  # line_id, undo snapshot copy
-    bottom_line_edited = Signal(object)  # np.ndarray — 编辑后的底线
     sv_at_cursor = Signal(float, float, float)  # (ping, depth, sv_value)
     surface_line_requested = Signal()  # 右键请求设置表线
     analysis_region_requested = Signal()
@@ -118,7 +114,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
     school_detection_requested = Signal()
     integration_requested = Signal()
     real_sed_requested = Signal()
-    file_page_requested = Signal(int)  # delta: -1=上一页, +1=下一页
     data_changed = Signal()
     zoom_changed = Signal(float, float)  # 相对于全图的 X/Y 倍率
 
@@ -143,8 +138,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         self.line_actions = []
         self._active_line_id = "bottom"
         self._school_mask = None
-        self._target_vertices = None
-        self._single_targets = None  # np.ndarray (N, 2) — ping_idx, sample_idx
         self._overlay_visibility = {
             "noise": True,
             "bottom": True,
@@ -183,8 +176,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         self._bottom_drawing = False  # 是否正在按住左键绘制
         self._pending_stroke_undo = False
         self._bottom_draw_points = []  # 手绘模式收集的点 [(ping, sample), ...]
-        self._bottom_undo_stack = []  # ????????????
-        self._bottom_redo_stack = []  # ?????????????
         self._line_undo_stacks: dict[str, list[np.ndarray]] = {}
         self._line_redo_stacks: dict[str, list[np.ndarray]] = {}
         self._max_undo_steps = 50  # ??????
@@ -214,18 +205,10 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         self._select_start = None
         self._select_end = None
 
-        # 通道信息叠加
-        self._channel_text = ""
         self._analysis_region_enabled = False
         self._file_seams = []
         self._show_overlay_text = True
         self._init_viewport()
-
-    def _emit_prev_page(self):
-        self.file_page_requested.emit(-1)
-
-    def _emit_next_page(self):
-        self.file_page_requested.emit(1)
 
     # ── 数据设置 ──────────────────────────────────────────────
 
@@ -316,8 +299,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         """清空渲染器内所有线段撤销/重做及绘制临时状态。"""
         self._line_undo_stacks.clear()
         self._line_redo_stacks.clear()
-        self._bottom_undo_stack.clear()
-        self._bottom_redo_stack.clear()
         self._bottom_draw_points.clear()
         self._bottom_editing = False
         self._bottom_drawing = False
@@ -533,32 +514,11 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         return dict(self._grid_meta) if self._grid_meta else None
 
     def set_single_targets(self, targets_df) -> None:
-        """设置单体目标标记。
-
-        Parameters
-        ----------
-        targets_df : pd.DataFrame or None
-            单体目标检测结果，需含 ping_idx_center / depth_idx_center 列
-        """
-        self._target_vertices = None
-        if targets_df is None or targets_df.empty:
-            self._single_targets = None
-        else:
-            # 兼容两种列名：简化版 (ping_idx_center/depth_idx_center) 和真实 SED (ping_idx/sample_idx)
-            if "ping_idx_center" in targets_df.columns:
-                pings = np.asarray(targets_df["ping_idx_center"].values, dtype=np.float32)
-                samples = np.asarray(targets_df["depth_idx_center"].values, dtype=np.float32)
-            else:
-                pings = np.asarray(targets_df["ping_idx"].values, dtype=np.float32)
-                samples = np.asarray(targets_df["sample_idx"].values, dtype=np.float32)
-                if self.target_grid is not None:
-                    samples, _ = self.target_grid.map_samples(targets_df, pings, samples)
-            self._single_targets = np.column_stack([pings, samples])
+        """将检测结果原样转发给 TS 声图。"""
         self.targets_changed.emit(targets_df)
-        self.update()
 
     def clear_single_targets(self) -> None:
-        """清除单体目标标记"""
+        """通知 TS 声图清空单体目标。"""
         self.set_single_targets(None)
 
     def set_colormap(self, name: str = "viridis", vmin: float = -70.0, vmax: float = -20.0) -> None:
@@ -569,11 +529,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         self._layout_legend()
         self._resize_view()
         self.legend.update()
-        self.update()
-
-    def set_channel_info(self, text: str) -> None:
-        """设置频率/通道信息叠加文字"""
-        self._channel_text = text
         self.update()
 
     def set_mouse_mode(self, mode) -> None:
@@ -693,8 +648,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
             self._draw_named_lines()
         if self._school_mask is not None and self._overlay_visibility["school"]:
             self._draw_school_overlay()
-        if self._single_targets is not None:
-            self._draw_single_targets()
         if self._selecting and self._select_start and self._select_end:
             self._draw_selection_rect()
 
@@ -895,12 +848,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
                 glDisable(GL_LINE_STIPPLE)
             glPopClientAttrib()
 
-    def _draw_bottom_line(self) -> None:
-        """兼容旧调用方绘制 Bottom。"""
-        if self._bottom_line is None:
-            return
-        self._draw_named_line(self._bottom_line, self._bottom_line_color)
-
     @staticmethod
     def _decimate_bottom_line(bottom: np.ndarray, max_points: int = 20_000) -> np.ndarray:
         """为显示抽样超长底线，保留端点和 NaN 断线边界。"""
@@ -923,12 +870,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         remaining = max_points - len(mandatory)
         sampled = np.linspace(0, n - 1, remaining, dtype=np.int64)
         return np.unique(np.concatenate((mandatory, sampled)))
-
-    def _draw_surface_line(self) -> None:
-        """兼容旧调用方绘制 Surface。"""
-        if self._surface_line is not None:
-            self._draw_named_line(np.array([self._surface_line]), self._surface_line_color,
-                                  dashed=True)
 
     def _visible_grid_indices(self):
         """视口裁剪：只返回与绘图区相交的单元索引。"""
@@ -1108,37 +1049,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
             y = self._offset_y + sample * self._zoom_y
             glVertex2f(x, y)
         glEnd()
-
-    def _draw_single_targets(self) -> None:
-        """十字保持固定屏幕尺寸，仅缩放或更换数据时重建顶点。"""
-        if self._single_targets is None:
-            return
-        zoom = self._zoom_x, self._zoom_y
-        if self._target_vertices is None or self._target_zoom != zoom:
-            offsets = np.array([[-3, 0], [3, 0], [0, -3], [0, 3]], np.float32)
-            valid = self._single_targets[np.isfinite(self._single_targets).all(axis=1)]
-            centers = valid * np.asarray(zoom, np.float32)
-            self._target_vertices = (centers[:, None, :] + offsets).reshape(-1, 2)
-            self._target_zoom = zoom
-        vertices = self._target_vertices
-        if not len(vertices):
-            return
-        ratio = self.devicePixelRatioF()
-        glPushMatrix()
-        glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT)
-        try:
-            glTranslatef(self._offset_x, self._offset_y, 0)
-            glEnableClientState(GL_VERTEX_ARRAY)
-            glVertexPointer(2, GL_FLOAT, 0, vertices)
-            glColor4f(15 / 255, 23 / 255, 42 / 255, .72)
-            glLineWidth(2.6 * ratio)
-            glDrawArrays(GL_LINES, 0, len(vertices))
-            glColor4f(1., 241 / 255, 242 / 255, .95)
-            glLineWidth(1.2 * ratio)
-            glDrawArrays(GL_LINES, 0, len(vertices))
-        finally:
-            glPopClientAttrib()
-            glPopMatrix()
 
     def _draw_selection_rect(self) -> None:
         if not (self._select_start and self._select_end):
@@ -1320,14 +1230,6 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
             return
         from src.gui.icons import icon
         menu.addAction(icon("reset"), "重置视图", self.reset_view)
-        menu.addAction(icon("fit"), "适应窗口", self._fit_to_view_and_update)
-        menu.addSeparator()
-
-        # ── 翻页 ──
-        act_prev = menu.addAction(icon("prev"), "上一页")
-        act_prev.triggered.connect(self._emit_prev_page)
-        act_next = menu.addAction(icon("next"), "下一页")
-        act_next.triggered.connect(self._emit_next_page)
         menu.addSeparator()
 
         # 显示当前位置信息
@@ -1351,18 +1253,7 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         )
         menu.addSeparator()
 
-        data_menu = menu.addMenu("数据")
-        data_menu.addAction("噪声去除...", self.noise_removal_requested.emit)
-        data_menu.addAction("鱼群检测...", self.school_detection_requested.emit)
-        data_menu.addAction("回声积分...", self.integration_requested.emit)
-        data_menu.addAction("SED 单体目标检测...", self.real_sed_requested.emit)
-        menu.addSeparator()
-
         menu.addAction(icon("bottom"), "重新检测底部", lambda: self.re_detect_bottom.emit())
-
-        # ── 更新底线（有底线时始终可见）──
-        if self._bottom_line is not None:
-            menu.addAction(icon("save"), "更新底线", lambda: self.update_bottom_requested.emit())
 
         menu.addActions(self.line_actions)
 
@@ -1475,21 +1366,9 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
     def _emit_line_edited_by_id(self, line_id: str) -> None:
         values = self._named_lines[line_id].copy()
         self.line_edited.emit(line_id, values)
-        if line_id == "bottom":
-            self.bottom_line_edited.emit(values)
 
     def _emit_active_line_edited(self) -> None:
         self._emit_line_edited_by_id(self._active_line_id)
-
-    def _save_bottom_undo(self) -> None:
-        """兼容旧 Bottom 编辑 API。"""
-        self._save_line_undo()
-
-    def _undo_bottom(self) -> None:
-        self._undo_line()
-
-    def _redo_bottom(self) -> None:
-        self._redo_line()
 
     def _smooth_draw_points(self, points, window_size=None):
         """???????????????"""
@@ -1569,15 +1448,8 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
         painter.setPen(QColor("#0F172A"))
 
         y = 22
-        if self._channel_text:
-            painter.drawText(10, y, self._channel_text)
-            y += 20
         if self._cmap_name:
             painter.drawText(10, y, f"Colormap: {self._cmap_name}  [{self._vmin:.0f}, {self._vmax:.0f}] dB")
-
-    def _fit_to_view_and_update(self):
-        self._fit_to_view()
-        self.update()
 
     # ── 视图控制 ──────────────────────────────────────────────
 

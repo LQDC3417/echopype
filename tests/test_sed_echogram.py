@@ -146,7 +146,7 @@ def test_split_and_empty_detection(window, dataset, targets):
     w._act_vertical.trigger()
     assert splitter.orientation() == Qt.Vertical
     w._on_real_sed_done((pd.DataFrame(), None))
-    assert w.echogram._single_targets is None
+    assert w.sed_echogram.get_data() is None
     assert not w.sed_echogram._ping.size
     assert w.sed_plot_card.count_badge.text() == T("sed_count", n=0)
 
@@ -225,7 +225,7 @@ def test_channel_project_and_lines(window, dataset, targets, tmp_path):
     w._activate_channel("B")
     assert not ts._ping.size and "other" not in ts._paths
     w._activate_channel("A")
-    assert len(ts._ping) == len(sv._single_targets) == 3
+    assert len(ts._ping) == 3
     project = EpProject()
     project.sed_df = targets
     w._copy_gui_state_to_project(project)
@@ -235,9 +235,9 @@ def test_channel_project_and_lines(window, dataset, targets, tmp_path):
     assert ts.get_data() is None and w.sed_plot_card.isHidden()
     w._on_project_loaded(dataset, EpProject.load(path), path)
     assert not w.sed_plot_card.isHidden()
-    assert len(ts._ping) == len(sv._single_targets) == 3
+    assert len(ts._ping) == 3
     w._on_project_loaded(dataset, EpProject())
-    assert not ts._ping.size and sv._single_targets is None
+    assert not ts._ping.size and ts.get_data() is None
 
 
 def test_gl_crosshair_uses_existing_painter(app, monkeypatch):
@@ -396,7 +396,7 @@ def test_source_pulse_maps_to_merged_grid_without_mutating_records(window):
     original = frame.copy()
     window.echogram.set_single_targets(frame)
     ts = window.sed_echogram
-    assert ts._sample[0] == window.echogram._single_targets[0, 1] == 12
+    assert ts._sample[0] == 12
     assert ts._end[0] - ts._start[0] + 1 == 9
     pd.testing.assert_frame_equal(frame, original)
 
