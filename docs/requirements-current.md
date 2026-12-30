@@ -9,7 +9,7 @@
 | 项目名称 | Fish Acoustics / echopype 声学数据处理系统 |
 | 文档类型 | 当前实现需求文档（Reverse-engineered Requirements） |
 | 依据 | `src/`、`tests/`、`README.md` |
-| 最近局部核对 | 2026-11-30；完整封版状态见[审查报告](review-2026-11-30.md) |
+| 最近局部核对 | 2026-12-30（已同步精简、双语与 Real SED 导出；代码 `bed63a3`） |
 | 主要入口 | PySide6 GUI |
 | 核心依赖 | echopype、xarray、NumPy、PySide6、PyOpenGL、pandas |
 
@@ -46,19 +46,19 @@ compute_Sv → xr.Dataset(Sv, depth, echo_range, GPS)
 |---|---|
 | `src/core/acoustic.py` | raw 文件加载、Sv 计算、深度和 GPS 附加 |
 | `src/core/merge.py` | GUI 多文件 Sv 对齐、深度重采样、时间排序和去重 |
-| `src/core/noise.py` | 噪声参数和噪声相关分析 |
+| `src/core/processing.py` | 统一噪声去除入口（调用 echopype；遗留 `src/core/noise.py` 已删除） |
 | `src/core/bottom_detection.py` | basic、enhanced、AFSC 底部检测 |
-| `src/core/school.py` | 鱼群检测和鱼群表格提取 |
+| `src/core/school.py` | 鱼群检测和鱼群表格提取（与 `shoal_extraction.py` 协同） |
 | `src/core/integration.py` | 按 ping 或 GPS 距离分组的回声积分、ABC 和密度 |
 | `src/core/density.py` | ABC、Sv 统计和密度换算 |
 | `src/core/region.py` | 表线、底线、分析区域和数据裁剪 |
-| `src/core/quality.py` | Sv 和底线质量检查 |
-| `src/core/multifreq.py` | 通道摘要、多频率比较和 transect 分段 |
+| `src/core/quality.py` | Sv 和底线质量检查核心算法（GUI 菜单弹窗已精简移除） |
+| `src/core/multifreq.py` | 通道摘要、多频率比较核心算法（GUI 菜单弹窗已精简移除） |
 | `src/core/sed.py` | 分裂波束真实单体目标检测和网格聚合 |
-| `src/core/export.py` | NetCDF、Zarr、CSV、Excel 导出 |
-| `src/core/ep_project.py` | `.ep` 项目文件的保存、加载和 raw 校验 |
-| `src/gui/` | 主窗口、面板、菜单、对话框和后台工作线程 |
-| `src/viz/` | OpenGL Echogram 渲染和图层叠加 |
+| `src/core/export.py` | NetCDF、Zarr、CSV（含底线与 Real SED）、Excel（含单体目标与 SED 网格）原子导出 |
+| `src/core/ep_project.py` | `.ep` 项目文件的保存、加载、有界 RAW 重定位和校验和分类 |
+| `src/gui/` | 5 菜单主窗口、精简左右面板、任务页、统计/导出对话框和后台工作线程（含异步 RAW 校验） |
+| `src/viz/` | OpenGL Sv 主声图、TS 单目标脉冲双声图与共享视口联动虚线十字 |
 
 ## 4. 用户角色与主要场景
 
