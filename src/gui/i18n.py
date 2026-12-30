@@ -514,6 +514,10 @@ _TEXTS = {
     "export_sv_data": {"zh": "Sv 数据", "en": "Sv Data"},
     "export_school_list": {"zh": "鱼群清单", "en": "School List"},
     "export_grid_stats": {"zh": "网格统计", "en": "Grid Statistics"},
+    "export_real_sed": {
+        "zh": "单体目标结果 (SED 逐目标与网格)",
+        "en": "Single Target Results (SED targets & grid)",
+    },
     "export_cancel": {"zh": "取消", "en": "Cancel"},
     "export_confirm": {"zh": "导出", "en": "Export"},
 

@@ -357,6 +357,8 @@ class InteractionMixin:
             required_results.append("schools")
         if content.get("grid"):
             required_results.append("integration")
+        if content.get("real_sed"):
+            required_results.append("real_sed")
         if content.get("sv") and self._ds_Sv is not None and "Sv_corrected" in self._ds_Sv:
             required_results.append("noise")
         if required_results and not self._ensure_result_exportable(*required_results):
@@ -382,6 +384,13 @@ class InteractionMixin:
         if content.get("grid") and grid_df is not None and not grid_df.empty:
             if "csv" in formats:
                 targets.append(output_dir / "grid_stats.csv")
+        sed_targets_df = getattr(self, "_real_sed_df", None)
+        sed_grid_df = getattr(self, "_real_sed_grid_df", None)
+        if content.get("real_sed") and "csv" in formats:
+            if sed_targets_df is not None and not sed_targets_df.empty:
+                targets.append(output_dir / "sed_targets.csv")
+            if sed_grid_df is not None and not sed_grid_df.empty:
+                targets.append(output_dir / "sed_grid.csv")
         if "excel" in formats:
             targets.append(output_dir / "results.xlsx")
 
@@ -463,14 +472,29 @@ class InteractionMixin:
                 target = output_dir / "grid_stats.csv"
                 _run_export(target, lambda t=target: export_density_to_csv(grid_df, t))
 
+        if content.get("real_sed") and "csv" in formats:
+            from src.core.export import export_real_sed_to_csv
+            if sed_targets_df is not None and not sed_targets_df.empty:
+                target = output_dir / "sed_targets.csv"
+                _run_export(target, lambda t=target: export_real_sed_to_csv(sed_targets_df, t))
+            if sed_grid_df is not None and not sed_grid_df.empty:
+                target = output_dir / "sed_grid.csv"
+                _run_export(target, lambda t=target: export_real_sed_to_csv(sed_grid_df, t))
+
         if "excel" in formats:
             schools = self._schools_df if content.get("schools") else None
+            sed_targets = sed_targets_df if content.get("real_sed") else None
+            sed_grid = sed_grid_df if content.get("real_sed") else None
             from src.core.export import export_to_excel
             target = output_dir / "results.xlsx"
             _run_export(
                 target,
                 lambda t=target: export_to_excel(
-                    schools, grid_df if content.get("grid") else None, t
+                    schools,
+                    grid_df if content.get("grid") else None,
+                    t,
+                    sed_targets_df=sed_targets,
+                    sed_grid_df=sed_grid,
                 ),
             )
 

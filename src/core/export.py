@@ -193,6 +193,15 @@ def export_density_to_csv(density_df: pd.DataFrame, output_path: str | Path) -> 
     return output_path
 
 
+def export_real_sed_to_csv(sed_df: pd.DataFrame, output_path: str | Path) -> Path:
+    """将 Real SED 逐目标或网格统计结果原子导出为 CSV。"""
+    output_path = Path(output_path)
+    with _atomic_file_target(output_path) as tmp_path:
+        sed_df.to_csv(tmp_path, index=False, encoding="utf-8-sig")
+    logger.info(f"已导出 Real SED 结果: {output_path}")
+    return output_path
+
+
 def export_sv_to_csv(ds_Sv: xr.Dataset, output_path: str | Path) -> Path:
     """将 Sv 数据导出为 CSV（长格式：ping_time, depth, Sv）。
 
@@ -251,14 +260,18 @@ def export_to_excel(
     schools_df: pd.DataFrame | None,
     density_df: pd.DataFrame | None,
     output_path: str | Path,
+    sed_targets_df: pd.DataFrame | None = None,
+    sed_grid_df: pd.DataFrame | None = None,
 ) -> Path:
-    """将鱼群和密度结果导出为 Excel（多 sheet）。
+    """将鱼群、密度和 Real SED 结果导出为 Excel（多 sheet）。
 
     Parameters
     ----------
     schools_df : pd.DataFrame or None
     density_df : pd.DataFrame or None
     output_path : str or Path
+    sed_targets_df : pd.DataFrame or None
+    sed_grid_df : pd.DataFrame or None
 
     Returns
     -------
@@ -272,6 +285,12 @@ def export_to_excel(
             has_results = True
         if density_df is not None and not density_df.empty:
             density_df.to_excel(writer, sheet_name="密度", index=False)
+            has_results = True
+        if sed_targets_df is not None and not sed_targets_df.empty:
+            sed_targets_df.to_excel(writer, sheet_name="单体目标", index=False)
+            has_results = True
+        if sed_grid_df is not None and not sed_grid_df.empty:
+            sed_grid_df.to_excel(writer, sheet_name="SED网格", index=False)
             has_results = True
         if not has_results:
             pd.DataFrame({"说明": ["当前没有鱼群或积分结果"]}).to_excel(
