@@ -123,6 +123,17 @@ def test_reset_analysis_state_clears_previous_project_results():
     assert host.echogram.school is None
 
 
+def _noise_host():
+    host = InteractionMixin()
+    host._noise_enabled = False
+    host._stale_results = set()
+    host._noise_base_mask = None
+    host._noise_regions = {}
+    host._noise_undo_meta = []
+    host._noise_redo_meta = []
+    return host
+
+
 def test_noise_region_undo_keeps_the_previous_mask_snapshot():
     class Echogram:
         def set_noise_mask(self, _value):
@@ -132,15 +143,17 @@ def test_noise_region_undo_keeps_the_previous_mask_snapshot():
         def add_region(self, **_kwargs):
             pass
 
-    host = type("Host", (), {})()
+    host = _noise_host()
     host._ds_Sv = _make_sv_dataset([[1.0, 2.0], [3.0, 4.0]])
     host._noise_mask_manual = None
     host._undo_stack = []
     host._redo_stack = []
     host.echogram = Echogram()
+    host.echogram._line_redo_stacks = {}
     host.region_table = RegionTable()
     host._save_file_state = lambda: None
-    host._apply_noise_params = lambda automatic=True: None
+    host._display_noise_result = lambda ds: None
+    host._mark_results_stale = lambda *names: None
 
     InteractionMixin._add_noise_region(host, 0, 0, 1, 1)
 
@@ -158,9 +171,11 @@ def test_undo_noise_mask_reapplies_noise_processing():
         def set_status(self, _value):
             pass
 
-    host = type("Host", (), {})()
+    host = _noise_host()
     host._noise_mask_manual = np.array([[True]])
     host._undo_stack = [("noise_mask", None)]
+    host._noise_undo_meta = [(None, {})]
+    host._sync_noise_rows = lambda: None
     host._redo_stack = []
     host.echogram = Echogram()
     host.statusbar = StatusBar()

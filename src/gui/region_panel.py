@@ -3,6 +3,8 @@
 参照 Echoview 底部 Region Browser 面板
 """
 
+from math import isnan
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
@@ -44,15 +46,19 @@ class RegionTableWidget(QTableWidget):
 
     def add_region(self, name: str, region_type: str,
                    ping_range: str, depth_range: str,
-                   area: float, mean_sv: float) -> int:
+                   area: float, mean_sv: float, region_id: int | None = None) -> int:
         """添加区域到表格，返回 region_id"""
         was_empty = self.rowCount() == 0
-        rid = self._next_id
-        self._next_id += 1
+        rid = self._next_id if region_id is None else region_id
+        self._next_id = max(self._next_id, rid + 1)
         row = self.rowCount()
+        # 恢复旧 ID 时保留与检查区域的原有顺序。
+        if region_id is not None:
+            while row and int(self.item(row - 1, 0).text()) > rid:
+                row -= 1
         self.insertRow(row)
         vals = [str(rid), name, region_type, ping_range,
-                depth_range, f"{area:.1f}", f"{mean_sv:.1f}"]
+                depth_range, f"{area:.1f}", "--" if isnan(mean_sv) else f"{mean_sv:.1f}"]
         for col, val in enumerate(vals):
             self.setItem(row, col, QTableWidgetItem(val))
         if was_empty:
@@ -65,6 +71,11 @@ class RegionTableWidget(QTableWidget):
             if item and int(item.text()) == region_id:
                 self.removeRow(row)
                 return
+
+    def remove_regions_by_type(self, region_type: str):
+        for row in reversed(range(self.rowCount())):
+            if self.item(row, 2).text() == region_type:
+                self.removeRow(row)
 
     def _show_context_menu(self, pos):
         row = self.rowAt(pos.y())

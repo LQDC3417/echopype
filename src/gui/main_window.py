@@ -103,6 +103,11 @@ class MainWindow(QMainWindow, FileMixin, ProcessingMixin, AnalysisMixin, Interac
         self._ds_Sv_all = None        # 全通道原始数据唯一所有者
         self._ds_Sv_analysis = None   # 分析区域裁剪后的 Sv（表线~底线）
         self._noise_mask_manual = None
+        self._noise_enabled: bool | None = False
+        self._noise_base_mask = None
+        self._noise_regions: dict[int, dict] = {}
+        self._noise_undo_meta = []
+        self._noise_redo_meta = []
         self._bottom_line = None
         self._bottom_manually_edited = False  # 底线是否被手动编辑过
         self._surface_depth_m = 2.0  # 表线深度（米）

@@ -175,6 +175,10 @@ class FileMixin:
             ),
             "analysis_region_enabled": bool(self._analysis_region_enabled),
             "noise_mask": None if self._noise_mask_manual is None else np.asarray(self._noise_mask_manual).copy(),
+            "_noise_session": deepcopy((
+                self._noise_base_mask, self._noise_regions,
+                self._noise_undo_meta, self._noise_redo_meta,
+            )),
             "school_mask": None if self._schools_mask is None else np.asarray(self._schools_mask).copy(),
             "schools_df": None if self._schools_df is None else self._schools_df.copy(deep=True),
             "integration_df": None if self._integration_df is None else self._integration_df.copy(deep=True),
@@ -191,6 +195,23 @@ class FileMixin:
             "line_redo_stacks": line_redo_stacks,
         }
 
+    def _restore_noise_session(self, state):
+        session = state.get("_noise_session")
+        if session is None:
+            # 1.3 项目只保存布尔掩膜，历史快照也只能作为无框的基础掩膜恢复。
+            self._noise_base_mask = deepcopy(self._noise_mask_manual)
+            self._noise_regions = {}
+            self._noise_undo_meta = [
+                (deepcopy(mask), {}) for action, mask in self._undo_stack if action == "noise_mask"
+            ]
+            self._noise_redo_meta = [
+                (deepcopy(mask), {}) for action, mask in self._redo_stack if action == "noise_mask"
+            ]
+        else:
+            (self._noise_base_mask, self._noise_regions,
+             self._noise_undo_meta, self._noise_redo_meta) = deepcopy(session)
+        self._sync_noise_rows()
+
     def _restore_channel_config(self, snapshot):
         if not snapshot:
             snapshot = self._project_channel_config
@@ -203,15 +224,6 @@ class FileMixin:
                 panel.processing.load_from_config(self._config or {})
             finally:
                 panel.processing.blockSignals(False)
-            from PySide6.QtCore import Qt
-            checkbox = panel.processing.chk_noise_enabled
-            checkbox.blockSignals(True)
-            policy = getattr(self, "_noise_enabled", False)
-            checkbox.setCheckState(
-                Qt.PartiallyChecked if policy is None
-                else Qt.Checked if policy else Qt.Unchecked
-            )
-            checkbox.blockSignals(False)
 
     def _clear_channel_results(self):
         self._schools_df = None
@@ -293,7 +305,7 @@ class FileMixin:
                 bounds = state.get("analysis_region")
                 self.analysis_region = AnalysisRegion(*bounds) if bounds else None
                 self._analysis_region_enabled = bool(state.get("analysis_region_enabled", False))
-                self._noise_mask_manual = state.get("noise_mask")
+                self._noise_mask_manual = deepcopy(state.get("noise_mask"))
                 self._schools_mask = state.get("school_mask")
                 self._schools_df = state.get("schools_df")
                 self._integration_df = state.get("integration_df")
@@ -301,7 +313,7 @@ class FileMixin:
                 self._real_sed_grid_df = state.get("sed_grid_df")
                 self._stale_results = set(state.get("stale_results", ()))
                 self._incomplete_results = set(state.get("incomplete_results", ()))
-                self._noise_applied = corrected is not None
+                self._noise_applied = corrected is not None and state.get("noise_applied", False)
                 self._undo_stack = deepcopy(state.get("undo_stack", []))
                 self._redo_stack = deepcopy(state.get("redo_stack", []))
                 target_undo, target_redo = self._line_history_from_channel_state(state)
@@ -311,11 +323,20 @@ class FileMixin:
                 self.property_panel.stats.update_schools(self._schools_df)
                 self.property_panel.update_integration_preview(self._integration_df)
 
+            self._restore_noise_session(state or {})
             if self._noise_mask_manual is not None and corrected is None:
                 from src.core.processing import apply_manual_mask
                 self._ds_Sv = apply_manual_mask(self._ds_Sv, self._noise_mask_manual)
-                self._channel_corrected[channel_id] = self._ds_Sv["Sv_corrected"].copy(deep=False)
+                if "Sv_corrected" in self._ds_Sv:
+                    self._channel_corrected[channel_id] = self._ds_Sv.Sv_corrected.copy(deep=False)
 
+        # 首次导入和旧项目没有通道快照，也要同步策略，不能触发去噪或置脏。
+        checkbox = self.property_panel.processing.chk_noise_enabled
+        with QSignalBlocker(checkbox):
+            checkbox.setCheckState(
+                Qt.PartiallyChecked if self._noise_enabled is None
+                else Qt.Checked if self._noise_enabled else Qt.Unchecked
+            )
         variable = "Sv_corrected" if "Sv_corrected" in self._ds_Sv else "Sv"
         sv = squeeze_sv(self._ds_Sv[variable].values)
         self._refresh_sv_controls(self._ds_Sv)
@@ -349,6 +370,12 @@ class FileMixin:
     def _reset_analysis_state(self):
         """Reset transient analysis results when switching projects."""
         self._noise_mask_manual = None
+        self._noise_base_mask = None
+        self._noise_regions = {}
+        self._noise_undo_meta = []
+        self._noise_redo_meta = []
+        if hasattr(self, "region_table"):
+            self.region_table.remove_regions_by_type(T("region_noise"))
         self._noise_applied = False
         self._stale_results = set()
         self._channel_states = {}
@@ -420,7 +447,9 @@ class FileMixin:
             self._schools_mask = proj.school_mask
             self.echogram.set_school_mask(proj.school_mask)
         if proj.noise_mask is not None:
-            self._noise_mask_manual = proj.noise_mask
+            self._noise_mask_manual = proj.noise_mask.copy()
+            self._noise_base_mask = proj.noise_mask.copy()
+            self._noise_regions = {}
             self.echogram.set_noise_mask(proj.noise_mask)
         if proj.schools_df is not None:
             self._schools_df = proj.schools_df
@@ -442,7 +471,10 @@ class FileMixin:
         """将当前 GUI 的项目级状态复制到持久化模型。"""
         self._capture_active_channel_state()
         proj.selected_channel_id = str(getattr(self, "_current_channel", ""))
-        proj.channel_states = deepcopy(getattr(self, "_channel_states", {}))
+        proj.channel_states = {
+            channel: deepcopy({k: v for k, v in state.items() if k != "_noise_session"})
+            for channel, state in getattr(self, "_channel_states", {}).items()
+        }
         proj.line_manager = LineManager.from_records(self.line_manager.to_records())
         if self.analysis_region is None:
             proj.analysis_region = None
@@ -834,13 +866,11 @@ class FileMixin:
             self._restore_project_results(proj)
             self.property_panel.update_integration_preview(self._integration_df)
             self._stale_results = project_stale
-            if proj.noise_mask is not None:
+            if proj.noise_mask is not None and np.any(proj.noise_mask):
                 from src.core.processing import apply_manual_mask
-                self._ds_Sv = apply_manual_mask(self._ds_Sv, proj.noise_mask)
-                corrected = self._ds_Sv["Sv_corrected"]
-                self._channel_corrected[self._current_channel] = corrected.copy(deep=False)
-                self._refresh_sv_controls(self._ds_Sv)
-                self.echogram.set_data(squeeze_sv(corrected.values))
+                self._display_noise_result(apply_manual_mask(self._ds_Sv, proj.noise_mask))
+                # 历史掩膜可用于显示，但本次会话尚未执行自动去噪。
+                self._noise_applied = False
             if "channel" in ds_Sv["Sv"].dims:
                 self._capture_active_channel_state()
 
@@ -855,7 +885,6 @@ class FileMixin:
         name = Path(project_path).name if project_path else ""
         message = T("msg_project_opened", name=name)
         if self._noise_enabled is None:
-            self.property_panel.processing.chk_noise_enabled.setCheckState(Qt.PartiallyChecked)
             message = T("msg_project_noise_policy")
         if self._stale_results:
             message = T("msg_project_stale")

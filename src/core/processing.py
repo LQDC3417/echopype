@@ -45,7 +45,7 @@ def prepare_analysis_dataset(
 
 def apply_manual_mask(ds, manual_mask):
     """将手动框选的噪声 mask 应用到数据集（写入 Sv_corrected，不覆盖原始 Sv）。"""
-    if manual_mask is None:
+    if manual_mask is None or not np.any(manual_mask):
         return ds
     result = ds.copy(deep=False)
     source = ds["Sv_corrected"] if "Sv_corrected" in ds else ds["Sv"]

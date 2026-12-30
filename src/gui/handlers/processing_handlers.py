@@ -9,6 +9,7 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from src.core.lines import LineManager
+from src.core.processing import apply_manual_mask
 from src.core.utils import squeeze_sv
 from src.gui.workers import (
     guard_line_result,
@@ -110,21 +111,24 @@ class ProcessingMixin:
         if self._noise_enabled is enabled:
             return
         self._noise_enabled = enabled
-        if enabled:
+        self._mark_project_dirty()
+        if enabled or self._ds_Sv is None:
             self._mark_results_stale("noise", "bottom", "schools", "integration", "real_sed")
-        elif self._ds_Sv is not None:
-            self._channel_corrected.pop(self._current_channel, None)
-            self._activate_channel(self._current_channel, restore_state=False)
-            if self._noise_mask_manual is not None:
-                self._apply_noise_params(automatic=False)
-                return
-            self._noise_applied = False
-            self.echogram.set_data(squeeze_sv(self._ds_Sv["Sv"].values))
-            self._set_canvas_has_data(True)
-            self._mark_results_stale("noise", "bottom", "schools", "integration", "real_sed")
+        else:
+            self._apply_noise_params(automatic=False)
 
     def _apply_noise_params(self, automatic=True):
-        if self._ds_Sv is None or self._config is None:
+        if self._ds_Sv is None:
+            return
+        if not automatic:
+            # 从原始 Sv 重建，避免已删除框的 NaN 或已关闭的自动去噪残留。
+            raw = self._ds_Sv.drop_vars("Sv_corrected", errors="ignore")
+            self._display_noise_result(apply_manual_mask(raw, self._noise_mask_manual))
+            self._stale_results.discard("noise")
+            self._mark_results_stale("bottom", "schools", "integration", "real_sed")
+            self.statusbar.hide_progress()
+            return
+        if self._config is None:
             return
         # 从 UI 同步噪声参数到 config
         self._merge_ui_config({"processing": {"noise_removal":
@@ -132,32 +136,46 @@ class ProcessingMixin:
         self.pipeline_step.emit(T("pipeline_noise"))
         self.statusbar.show_progress(T("msg_removing_noise"))
         analysis_ds = self._get_analysis_ds() if self._analysis_region_enabled else None
+        # 后台仅计算自动校正。任务期间仍可增删框，完成时叠加最新掩膜。
+        channel = self._current_channel
         worker = NoiseRemovalWorker(
-            self._ds_Sv, self._config, self._noise_mask_manual,
-            analysis_ds=analysis_ds if automatic else None, automatic=automatic,
+            self._ds_Sv, self._config, analysis_ds=analysis_ds, automatic=True,
         )
-        if not self._start_worker(worker, self._on_noise_removed):
+
+        def finish(result):
+            if channel != self._current_channel or self._noise_enabled is not True:
+                self._continue_integration_after_noise = False
+                self._run_all_chain = False
+                self.statusbar.hide_progress()
+                return
+            self._on_noise_removed(apply_manual_mask(result, self._noise_mask_manual))
+
+        if not self._start_worker(worker, finish):
             return
-        if automatic:
-            self._noise_enabled = True
-            checkbox = self.property_panel.processing.chk_noise_enabled
-            checkbox.blockSignals(True)
-            checkbox.setCheckState(Qt.Checked)
-            checkbox.blockSignals(False)
+        self._noise_enabled = True
+        checkbox = self.property_panel.processing.chk_noise_enabled
+        checkbox.blockSignals(True)
+        checkbox.setCheckState(Qt.Checked)
+        checkbox.blockSignals(False)
         self._mark_results_stale("noise", "bottom", "schools", "integration", "real_sed")
 
-    def _on_noise_removed(self, ds_Sv):
+    def _display_noise_result(self, ds_Sv):
+        """同步通道缓存、分析数据和当前显示，不改变声图视野。"""
         self._noise_applied = "Sv_corrected" in ds_Sv
-        self._stale_results.discard("noise")
-        self._mark_results_stale("bottom", "schools", "integration", "real_sed")
         self._ds_Sv = ds_Sv
-        if "Sv_corrected" in ds_Sv:
+        if self._noise_applied:
             self._channel_corrected[self._current_channel] = ds_Sv["Sv_corrected"].copy(deep=False)
+        else:
+            self._channel_corrected.pop(self._current_channel, None)
         self._ds_Sv_analysis = None  # 清除裁剪缓存，等待后续重新裁剪
-        self.statusbar.hide_progress()
-
         self._refresh_sv_controls(ds_Sv)
         self._on_sv_variable_switched("Sv_corrected" if self._noise_applied else "Sv")
+
+    def _on_noise_removed(self, ds_Sv):
+        self._display_noise_result(ds_Sv)
+        self._stale_results.discard("noise")
+        self._mark_results_stale("bottom", "schools", "integration", "real_sed")
+        self.statusbar.hide_progress()
         self._report_step_result(T("msg_noise_removed"))
 
         # 恢复手动编辑的底线（set_data 不清除底线，但重新渲染可能需要恢复）

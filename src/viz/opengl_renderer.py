@@ -207,15 +207,17 @@ class EchogramRenderer(EchogramViewport, QOpenGLWidget):
 
     # ── 数据设置 ──────────────────────────────────────────────
 
-    def set_data(self, sv_data: np.ndarray) -> None:
-        if self._sv_data is not None and self._sv_data.shape != sv_data.shape:
+    def set_data(self, sv_data: np.ndarray, *, preserve_view: bool = False) -> None:
+        same_grid = self._sv_data is not None and self._sv_data.shape == sv_data.shape
+        if not same_grid:
             self._file_seams = []
         self._sv_data = sv_data.astype(np.float32)
         self._n_pings = sv_data.shape[0]
         self._n_samples = sv_data.shape[1]
         self._texture_dirty = True
-        self.data_changed.emit()
-        self._fit_to_view()
+        if not (preserve_view and same_grid):
+            self.data_changed.emit()
+            self._fit_to_view()
         self.legend.update()
         self.update()
 

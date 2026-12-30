@@ -1,6 +1,7 @@
 """Mixin: 交互操作：鼠标/区域交互、撤销重做、视图控制、导出"""
 
 import logging
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,8 @@ from src.gui.i18n import T
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from src.core.utils import squeeze_sv, vertical_profile
+from src.core.processing import apply_manual_mask
+from src.core.utils import linear_mean_sv_db, squeeze_sv, vertical_profile
 from src.gui.export_dialog import ExportDialog
 from src.gui.toolbars import MouseMode
 from src.viz.cursor_coordinates import CursorCoordinates, TargetGrid, depth_at
@@ -110,7 +112,7 @@ class InteractionMixin:
             return
         # 只切换显示，分析仍优先使用当前通道的 Sv_corrected。
         self.plot_card.set_sv_variable(key == "Sv_corrected")
-        self.echogram.set_data(squeeze_sv(ds[key].values))
+        self.echogram.set_data(squeeze_sv(ds[key].values), preserve_view=True)
         self._set_canvas_has_data(True)
 
     def _update_depth_at_cursor(self, ping: float, sample: float):
@@ -147,39 +149,54 @@ class InteractionMixin:
         if self._ds_Sv is None:
             return
         sv = squeeze_sv(self._ds_Sv["Sv"].values)
-        h, w = sv.shape
-        previous_mask = (
-            self._noise_mask_manual.copy()
-            if self._noise_mask_manual is not None
-            else None
-        )
-
-        if self._noise_mask_manual is None:
-            self._noise_mask_manual = np.zeros((h, w), dtype=bool)
-
-        px1 = max(0, int(min(x1, x2)))
-        py1 = max(0, int(min(y1, y2)))
-        px2 = min(h, int(max(x1, x2)))
-        py2 = min(w, int(max(y1, y2)))
-
+        px1, px2 = max(0, int(min(x1, x2))), min(sv.shape[0], int(max(x1, x2)))
+        py1, py2 = max(0, int(min(y1, y2))), min(sv.shape[1], int(max(y1, y2)))
         if px2 <= px1 or py2 <= py1:
-            self._noise_mask_manual = previous_mask
             return
 
+        self._record_noise_edit()
+        if self._noise_mask_manual is None:
+            self._noise_mask_manual = np.zeros(sv.shape, dtype=bool)
         self._noise_mask_manual[px1:px2, py1:py2] = True
-        self._undo_stack.append(("noise_mask", previous_mask))
-        self._redo_stack.clear()
+        region = {
+            "px1": px1, "py1": py1, "px2": px2, "py2": py2,
+            "mean_sv": linear_mean_sv_db(sv[px1:px2, py1:py2]),
+        }
+        rid = self._add_noise_row(region)
+        self._noise_regions[rid] = {"id": rid, **region}
 
+        # 新框只增加屏蔽像素，保留已有校正值，避免重复计算背景噪声。
+        ds = self._ds_Sv
+        if self._noise_enabled is True and not self._noise_applied:
+            self._stale_results.add("noise")
+        elif self._noise_enabled is False:
+            self._stale_results.discard("noise")
+        if "Sv_corrected" in ds:
+            corrected = ds["Sv_corrected"]
+            values = corrected.values.copy()
+            values[..., px1:px2, py1:py2] = np.nan
+            ds = ds.assign(Sv_corrected=corrected.copy(data=values, deep=False))
+        else:
+            ds = apply_manual_mask(ds, self._noise_mask_manual)
         self.echogram.set_noise_mask(self._noise_mask_manual)
-        self.region_table.add_region(
+        self._display_noise_result(ds)
+        self._mark_results_stale("bottom", "schools", "integration", "real_sed")
+        self._save_file_state()
+
+    def _add_noise_row(self, region):
+        px1, px2 = region["px1"], region["px2"]
+        py1, py2 = region["py1"], region["py2"]
+        return self.region_table.add_region(
             name=T("region_noise"), region_type=T("region_noise"),
             ping_range=f"{px1}-{px2}", depth_range=f"{py1}-{py2}",
-            area=(px2 - px1) * (py2 - py1), mean_sv=0.0,
+            area=(px2 - px1) * (py2 - py1), mean_sv=region["mean_sv"],
+            region_id=region.get("id"),
         )
-        self._save_file_state()
-        if hasattr(self, "_mark_results_stale"):
-            self._mark_results_stale("noise", "bottom", "schools", "integration", "real_sed")
-        self._apply_noise_params(automatic=getattr(self, "_noise_enabled", None) is True)
+
+    def _sync_noise_rows(self):
+        self.region_table.remove_regions_by_type(T("region_noise"))
+        for region in self._noise_regions.values():
+            self._add_noise_row(region)
 
     def _inspect_region(self, x1, y1, x2, y2):
         if self._ds_Sv is None:
@@ -213,19 +230,39 @@ class InteractionMixin:
 
     def _on_region_deleted(self, region_id: int):
         self.region_table.remove_region(region_id)
+        if region_id not in self._noise_regions:
+            return
+        self._record_noise_edit()
+        del self._noise_regions[region_id]
+        # 基础掩膜与剩余框取并集，重叠部分只在最后一个框删除时恢复。
+        mask = deepcopy(self._noise_base_mask)
+        if self._noise_regions and mask is None:
+            mask = np.zeros_like(self._noise_mask_manual, dtype=bool)
+        for box in self._noise_regions.values():
+            mask[box["px1"]:box["px2"], box["py1"]:box["py2"]] = True
+        self._restore_noise_mask(mask)
 
     # ═══════════════════════════════════════════════════════
     # 撤销/重做
     # ═══════════════════════════════════════════════════════
 
+    def _push_noise_snapshot(self, stack, meta):
+        # .ep 1.3 的历史项只含掩膜，框信息仅在本次会话的平行栈中保存。
+        stack.append(("noise_mask", deepcopy(self._noise_mask_manual)))
+        meta.append(deepcopy((self._noise_base_mask, self._noise_regions)))
+
+    def _record_noise_edit(self):
+        self._push_noise_snapshot(self._undo_stack, self._noise_undo_meta)
+        self._redo_stack.clear()
+        self._noise_redo_meta.clear()
+        self.echogram._line_redo_stacks.clear()
+
     def _restore_noise_mask(self, mask):
-        """恢复手动噪声 mask，并同步重新计算依赖的去噪结果。"""
-        self._noise_mask_manual = mask.copy() if mask is not None else None
-        self.echogram.set_noise_mask(self._noise_mask_manual)
+        self._noise_mask_manual = mask
+        self.echogram.set_noise_mask(mask)
         self._save_file_state()
-        if hasattr(self, "_mark_results_stale"):
-            self._mark_results_stale("noise", "bottom", "schools", "integration", "real_sed")
-        self._apply_noise_params(automatic=getattr(self, "_noise_enabled", None) is True)
+        self._mark_results_stale("noise", "bottom", "schools", "integration", "real_sed")
+        self._apply_noise_params(automatic=self._noise_enabled is True)
 
     def _on_line_undo_recorded(self, line_id: str, snapshot) -> None:
         """同步渲染器记录的线段撤销快照到当前通道历史。"""
@@ -237,6 +274,7 @@ class InteractionMixin:
         while len(matching) > max_steps:
             self._undo_stack.pop(matching.pop(0))
         self._redo_stack.clear()
+        self._noise_redo_meta.clear()
         if echogram is not None and hasattr(echogram, "_line_redo_stacks"):
             echogram._line_redo_stacks.clear()
 
@@ -277,9 +315,12 @@ class InteractionMixin:
             action, data = stack[-1]
             if action == "noise_mask":
                 stack.pop()
-                current = self._noise_mask_manual
-                other.append((action, current.copy() if current is not None else None))
-                InteractionMixin._restore_noise_mask(self, data)
+                meta = self._noise_redo_meta if redo else self._noise_undo_meta
+                other_meta = self._noise_undo_meta if redo else self._noise_redo_meta
+                self._push_noise_snapshot(other, other_meta)
+                self._noise_base_mask, self._noise_regions = meta.pop()
+                self._sync_noise_rows()
+                self._restore_noise_mask(data)
                 self.statusbar.set_status(T("redo" if redo else "undo"))
                 return
             if isinstance(action, str) and action.startswith("line:") and restore:
@@ -296,11 +337,14 @@ class InteractionMixin:
         self.echogram.reset_view()
 
     def _clear_noise_regions(self):
-        if self._noise_mask_manual is None:
+        if (self._noise_mask_manual is None and not self._noise_regions
+                and self._noise_base_mask is None):
             return
-        self._undo_stack.append(("noise_mask", self._noise_mask_manual.copy()))
-        self._redo_stack.clear()
-        InteractionMixin._restore_noise_mask(self, None)
+        self._record_noise_edit()
+        self._noise_regions.clear()
+        self._noise_base_mask = None
+        self._sync_noise_rows()
+        self._restore_noise_mask(None)
         self.statusbar.set_status(T("msg_noise_cleared"))
 
     def _clear_schools(self):
