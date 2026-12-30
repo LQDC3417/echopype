@@ -371,8 +371,30 @@ class InteractionMixin:
                 self.statusbar.set_status(T("msg_export_cancelled"))
                 return
 
-        output_dir.mkdir(parents=True, exist_ok=True)
         exported = []
+        failures = []
+
+        def _run_export(target: Path, fn) -> bool:
+            try:
+                exported.append(fn())
+                return True
+            except FileExistsError:
+                raise
+            except Exception as exc:
+                logger.exception("导出失败: %s", target)
+                failures.append((target, str(exc)))
+                return False
+
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            logger.exception("创建导出目录失败: %s", output_dir)
+            msg = T("msg_export_failed", errors=f"{output_dir}: {exc}")
+            QMessageBox.critical(self, T("dialog_error"), msg)
+            if hasattr(self, "_append_error_message"):
+                self._append_error_message(msg)
+            self.statusbar.set_status(msg.splitlines()[0])
+            return
 
         # 按内容导出
         if content.get("sv") and self._ds_Sv is not None:
@@ -382,29 +404,52 @@ class InteractionMixin:
                 export_to_zarr,
             )
             if "zarr" in formats:
+                target = output_dir / f"{sv_stem}.zarr"
                 try:
-                    exported.append(export_to_zarr(self._get_analysis_ds(), output_dir / f"{sv_stem}.zarr"))
+                    _run_export(target, lambda t=target: export_to_zarr(self._get_analysis_ds(), t))
                 except FileExistsError as exc:
                     QMessageBox.warning(self, T("dialog_warning"), str(exc))
                     return
             if "netcdf" in formats:
-                exported.append(export_to_netcdf(self._get_analysis_ds(), output_dir / f"{sv_stem}.nc"))
+                target = output_dir / f"{sv_stem}.nc"
+                _run_export(target, lambda t=target: export_to_netcdf(self._get_analysis_ds(), t))
             if "csv" in formats:
-                exported.append(export_sv_to_csv(self._get_analysis_ds(), output_dir / f"{sv_stem}.csv"))
+                target = output_dir / f"{sv_stem}.csv"
+                _run_export(target, lambda t=target: export_sv_to_csv(self._get_analysis_ds(), t))
 
         if content.get("schools") and self._schools_df is not None and not self._schools_df.empty:
             if "csv" in formats:
-                exported.append(export_schools_to_csv(self._schools_df, output_dir / "schools.csv"))
+                target = output_dir / "schools.csv"
+                _run_export(target, lambda t=target: export_schools_to_csv(self._schools_df, t))
 
         if content.get("grid") and grid_df is not None and not grid_df.empty:
             if "csv" in formats:
                 from src.core.export import export_density_to_csv
-                exported.append(export_density_to_csv(grid_df, output_dir / "grid_stats.csv"))
+                target = output_dir / "grid_stats.csv"
+                _run_export(target, lambda t=target: export_density_to_csv(grid_df, t))
 
         if "excel" in formats:
             schools = self._schools_df if content.get("schools") else None
             from src.core.export import export_to_excel
-            exported.append(export_to_excel(schools, grid_df if content.get("grid") else None, output_dir / "results.xlsx"))
+            target = output_dir / "results.xlsx"
+            _run_export(
+                target,
+                lambda t=target: export_to_excel(
+                    schools, grid_df if content.get("grid") else None, t
+                ),
+            )
+
+        if failures:
+            error_lines = "\n".join(f"{path}: {err}" for path, err in failures)
+            if exported:
+                msg = T("msg_export_partial", ok=len(exported), fail=len(failures), errors=error_lines)
+            else:
+                msg = T("msg_export_failed", errors=error_lines)
+            QMessageBox.critical(self, T("dialog_error"), msg)
+            if hasattr(self, "_append_error_message"):
+                self._append_error_message(msg)
+            self.statusbar.set_status(msg.splitlines()[0])
+            return
 
         self.statusbar.set_status(T("msg_export_done", n=len(exported), dir=output_dir))
 
@@ -416,8 +461,17 @@ class InteractionMixin:
             return
         path, _ = QFileDialog.getSaveFileName(self, T("menu_export_schools"), "", "CSV (*.csv)")
         if path:
-            self._schools_df.to_csv(path, index=False, encoding="utf-8-sig")
-            self.statusbar.set_status(f"{T('export_school_list')}: {path}")
+            from src.core.export import export_schools_to_csv
+            try:
+                export_schools_to_csv(self._schools_df, path)
+                self.statusbar.set_status(f"{T('export_school_list')}: {path}")
+            except Exception as exc:
+                logger.exception("导出鱼群清单失败: %s", path)
+                msg = T("msg_export_failed", errors=f"{path}: {exc}")
+                QMessageBox.critical(self, T("dialog_error"), msg)
+                if hasattr(self, "_append_error_message"):
+                    self._append_error_message(msg)
+                self.statusbar.set_status(msg.splitlines()[0])
 
     # ═══════════════════════════════════════════════════════
     # 其他

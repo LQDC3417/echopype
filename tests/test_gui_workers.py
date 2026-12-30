@@ -217,3 +217,28 @@ def test_merge_worker_stops_before_next_file_when_interrupted(monkeypatch):
     worker.run()
     assert calls == [Path("first.raw")]
     assert results == []
+
+
+def test_bottom_worker_uses_per_ping_2d_coords(monkeypatch):
+    """DetectSeafloorWorker must map depths per ping instead of using ping 0."""
+    from src.core import bottom_detection
+    from src.gui.workers import DetectSeafloorWorker
+
+    er = np.array([[0.0, 1.0, 2.0, 3.0, 4.0, 5.0], [0.0, 2.0, 4.0, 6.0, 8.0, 10.0]])
+    ds = xr.Dataset(
+        {
+            "Sv": (("channel", "ping_time", "range_sample"), np.full((1, 2, 6), -50.0)),
+            "echo_range": (("channel", "ping_time", "range_sample"), er[None]),
+            "depth": (("channel", "ping_time", "range_sample"), er[None]),
+        },
+        coords={"channel": ["A"], "ping_time": np.arange(2), "range_sample": np.arange(6)},
+    )
+    monkeypatch.setattr(bottom_detection, "detect_bottom", lambda *a, **kw: np.array([4.0, 4.0]))
+
+    worker = DetectSeafloorWorker(ds, {"processing": {"bottom_detection": {}}})
+    captured = []
+    worker.finished.connect(captured.append)
+    worker.run()
+
+    assert len(captured) == 1
+    np.testing.assert_allclose(captured[0].indices, [4.0, 2.0])

@@ -294,15 +294,32 @@ class DetectSeafloorWorker(QThread):
                 search_min=bottom_cfg.get("search_min", 10.0),
                 window_len=bottom_cfg.get("window_len", 11),
                 backstep=bottom_cfg.get("backstep", 35.0),
+                source=bottom_cfg.get("source", "Sv_corrected"),
+                search_max=bottom_cfg.get("search_max"),
+                max_slope_m_per_ping=bottom_cfg.get("max_slope_m_per_ping", 2.0),
+                min_echo_length_m=bottom_cfg.get("min_echo_length_m", 0.0),
+                second_echo_suppression=bottom_cfg.get("second_echo_suppression", True),
+                max_dropout_pings=bottom_cfg.get("max_dropout_pings", 10),
             )
 
-            # 转换：深度(m) → sample index
-            er = get_echo_range_1d(self.ds_Sv)
-            if er is None:
-                er = np.arange(self.ds_Sv.sizes["range_sample"], dtype=float)
+            # 转换：深度(m) → sample index（优先逐 ping 2D depth/echo_range）
+            if hasattr(self.ds_Sv, "__contains__") and (
+                "depth" in self.ds_Sv or "echo_range" in self.ds_Sv
+            ):
+                from src.core.utils import get_vertical_coords_2d
+
+                coords = get_vertical_coords_2d(
+                    self.ds_Sv,
+                    n_pings=len(np.asarray(bottom_depth_m).reshape(-1)),
+                    require_physical=True,
+                )
+            else:
+                coords = get_echo_range_1d(self.ds_Sv)
+                if coords is None:
+                    coords = np.arange(self.ds_Sv.sizes["range_sample"], dtype=float)
 
             bottom_indices = np.asarray(
-                bottom_depth_to_sample_indices(bottom_depth_m, er),
+                bottom_depth_to_sample_indices(bottom_depth_m, coords),
                 dtype=np.float32,
             )
             self.finished.emit(

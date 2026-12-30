@@ -77,3 +77,37 @@ def test_display_panel_grid_checkbox(qapp):
         assert panel.chk_grid_overlay.objectName() == "chkGridOverlay"
     finally:
         panel.close()
+
+
+def test_set_grid_data_uses_2d_depth_and_handles_short_ping0(qapp):
+    """R01/R02: grid overlay must use 2D physical depth and not clamp deep cells to ping 0."""
+    from src.viz.opengl_renderer import EchogramRenderer
+
+    r = EchogramRenderer()
+    r.set_data(np.zeros((2, 101), dtype=np.float32))
+    depth = np.full((1, 2, 101), np.nan)
+    depth[0, 0, :21] = np.arange(21, dtype=float) + 2.0  # short ping 0, 2m offset
+    depth[0, 1, :] = np.arange(101, dtype=float) + 2.0  # full ping 1, 2..102m
+    er = depth - 2.0
+    ds = xr.Dataset(
+        {
+            "echo_range": (("channel", "ping_time", "range_sample"), er),
+            "depth": (("channel", "ping_time", "range_sample"), depth),
+        },
+        coords={"channel": ["A"], "ping_time": [0, 1], "range_sample": np.arange(101)},
+    )
+    df = pd.DataFrame(
+        {
+            "ping_start": [0],
+            "ping_end": [2],
+            "depth_start": [52.0],
+            "depth_end": [57.0],
+            "mean_Sv": [-50.0],
+            "interval": [0],
+            "layer": [0],
+        }
+    )
+    r.set_grid_data(df, ds, color_by="mean_Sv")
+    assert r._grid_cells is not None and len(r._grid_cells) == 1
+    assert r._grid_cells[0]["sample_start"] == 50
+    assert r._grid_cells[0]["sample_end"] == 55

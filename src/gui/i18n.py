@@ -57,8 +57,8 @@ _TEXTS = {
         "en": "Echogram — Fish Acoustic Resource Assessment System",
     },
     "app_version": {
-        "zh": "2.0.0",
-        "en": "2.0.0",
+        "zh": "2.0.1",
+        "en": "2.0.1",
     },
     "about_title": {
         "zh": "关于 Echogram",
@@ -67,7 +67,7 @@ _TEXTS = {
     "about_html": {
         "zh": (
             "<h3>Echogram</h3>"
-            "<p>鱼类声学资源评估系统 v2.0.0</p>"
+            "<p>鱼类声学资源评估系统 v2.0.1</p>"
             "<p>基于 echopype + PySide6 + OpenGL</p>"
             "<p>参照 Echoview 界面设计</p>"
             "<hr>"
@@ -82,7 +82,7 @@ _TEXTS = {
         ),
         "en": (
             "<h3>Echogram</h3>"
-            "<p>Fish Acoustic Resource Assessment System v2.0.0</p>"
+            "<p>Fish Acoustic Resource Assessment System v2.0.1</p>"
             "<p>Built on echopype + PySide6 + OpenGL</p>"
             "<p>UI inspired by Echoview</p>"
             "<hr>"
@@ -265,6 +265,17 @@ _TEXTS = {
     "bottom_validation_threshold": {"zh": "验证倍数:", "en": "Validation Factor:"},
     "bottom_smoothing_window": {"zh": "平滑窗口:", "en": "Smoothing Window:"},
     "bottom_search_min": {"zh": "最小深度:", "en": "Min Search Depth:"},
+    "bottom_source": {"zh": "输入数据:", "en": "Input source:"},
+    "bottom_source_corrected": {"zh": "去噪数据 (Sv_corrected)", "en": "Corrected (Sv_corrected)"},
+    "bottom_source_raw": {"zh": "原始数据 (Sv)", "en": "Raw (Sv)"},
+    "bottom_search_max": {"zh": "最大深度:", "en": "Max Search Depth:"},
+    "bottom_search_max_auto": {"zh": "不限", "en": "Unlimited"},
+    "bottom_offset_m": {"zh": "底部偏移:", "en": "Bottom offset:"},
+    "bottom_max_slope": {"zh": "最大坡度:", "en": "Maximum slope:"},
+    "bottom_min_echo_length": {"zh": "最小回波长度:", "en": "Minimum echo length:"},
+    "bottom_second_echo_suppression": {"zh": "抑制二次回波", "en": "Suppress second echo"},
+    "bottom_max_dropout_pings": {"zh": "最大连续缺测 Ping:", "en": "Max dropout pings:"},
+    "bottom_bin_skip": {"zh": "跳过表层样本:", "en": "Skip surface samples:"},
     "bottom_window_len": {"zh": "平滑长度:", "en": "Window Length:"},
     "bottom_backstep": {"zh": "回步值:", "en": "Backstep:"},
     "btn_detect_bottom": {"zh": "检测底部", "en": "Detect"},
@@ -521,6 +532,11 @@ _TEXTS = {
     "msg_bottom_detected": {"zh": "底部检测完成 — 分析区域已启用，已进入绘制底线模式", "en": "Bottom detected — analysis region enabled, entered draw-bottom mode"},
     "msg_schools_detected": {"zh": "鱼群检测完成: {n} 个鱼群像素", "en": "School detection done: {n} pixels"},
     "msg_export_done": {"zh": "导出完成: {n} 个文件 → {dir}", "en": "Export done: {n} files → {dir}"},
+    "msg_export_failed": {"zh": "导出失败：\n{errors}", "en": "Export failed:\n{errors}"},
+    "msg_export_partial": {
+        "zh": "部分文件导出失败（成功 {ok} 个，失败 {fail} 个）：\n{errors}",
+        "en": "Export completed with errors ({ok} succeeded, {fail} failed):\n{errors}",
+    },
     "msg_config_loaded": {"zh": "配置已加载: {path}", "en": "Config loaded: {path}"},
     "msg_config_saved": {"zh": "配置已保存: {path}", "en": "Config saved: {path}"},
     "msg_no_config": {"zh": "无配置可保存", "en": "No config to save"},

@@ -407,11 +407,27 @@ class EchogramRenderer(QOpenGLWidget):
         depth_lo_col = "depth_lo" if "depth_lo" in grid_df.columns else "depth_start"
         depth_hi_col = "depth_hi" if "depth_hi" in grid_df.columns else "depth_end"
 
-        echo_range = None
-        if ds_Sv is not None and "echo_range" in ds_Sv:
-            echo_range = np.asarray(ds_Sv["echo_range"].values, dtype=np.float64)
-            while echo_range.ndim > 1:
-                echo_range = echo_range[0]
+        coords_2d = None
+        fallback_profile = None
+        if ds_Sv is not None and ("depth" in ds_Sv or "echo_range" in ds_Sv):
+            from src.core.utils import _extract_best_1d_profile, get_vertical_coords_2d
+
+            coords_2d = get_vertical_coords_2d(ds_Sv, require_physical=True)
+            fallback_profile = _extract_best_1d_profile(coords_2d)
+
+        def _depth_to_sample_bound(profile: np.ndarray, target: float) -> int:
+            finite = np.isfinite(profile)
+            if not finite.any():
+                return int(target)
+            valid = profile[finite]
+            finite_idx = np.flatnonzero(finite)
+            if valid[0] <= valid[-1]:
+                pos = int(np.searchsorted(valid, target, side="left"))
+            else:
+                pos = int(np.searchsorted(-valid, -target, side="left"))
+            if pos >= len(finite_idx):
+                return int(finite_idx[-1]) + 1
+            return int(finite_idx[pos])
 
         cells = []
         values = []
@@ -422,10 +438,20 @@ class EchogramRenderer(QOpenGLWidget):
             depth_lo = float(row.get(depth_lo_col, 0.0))
             depth_hi = float(row.get(depth_hi_col, self._n_samples))
 
-            if echo_range is not None and echo_range.size > 1:
-                # 深度边界的 exclusive end：两侧都用 side=left
-                sample_start = int(np.searchsorted(echo_range, depth_lo, side="left"))
-                sample_end = int(np.searchsorted(echo_range, depth_hi, side="left"))
+            if coords_2d is not None and coords_2d.shape[1] > 1:
+                p0 = max(0, min(ping_start, coords_2d.shape[0]))
+                p1 = max(p0, min(ping_end, coords_2d.shape[0]))
+                profile = None
+                if p1 > p0:
+                    block = coords_2d[p0:p1]
+                    counts = np.isfinite(block).sum(axis=1)
+                    if counts.max() > 0:
+                        profile = block[int(np.argmax(counts))]
+                if profile is None or not np.isfinite(profile).any():
+                    profile = fallback_profile
+                # 深度边界的 exclusive end：两侧都用 side=left，并跳过 NaN
+                sample_start = _depth_to_sample_bound(profile, depth_lo)
+                sample_end = _depth_to_sample_bound(profile, depth_hi)
             else:
                 # 无除数据时按米或索引直接使用（旧路径）
                 sample_start = int(depth_lo)

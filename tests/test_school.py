@@ -65,3 +65,51 @@ def test_schools_to_dataframe():
     assert "school_id" in df.columns
     assert "mean_sv" in df.columns
     assert len(df) > 0
+
+
+def test_detect_schools_invariant_to_ping_time_precision():
+    """R06: mincan/minsho horizontal units are pings, invariant to datetime64[s] vs [ns]."""
+    sv = np.full((1, 15, 6), -80.0)
+    sv[0, 1, 1:5] = -40.0  # 1-ping wide -> must be rejected for mincan ping=10
+    sv[0, 4:14, 1:5] = -40.0  # 10-ping wide -> must be detected
+    base_times = np.datetime64("2026-01-01") + np.arange(15).astype("timedelta64[s]")
+    cfg = {"school_detection": {"mincan": [1.0, 10.0], "minsho": [1.0, 10.0], "maxlink": [0.0, 0.0]}}
+
+    masks = []
+    for unit in ("s", "ns"):
+        ds = xr.Dataset(
+            {
+                "Sv": (("channel", "ping_time", "range_sample"), sv.copy()),
+                "depth": ("range_sample", np.arange(6, dtype=float)),
+            },
+            coords={
+                "channel": ["A"],
+                "ping_time": base_times.astype(f"datetime64[{unit}]"),
+                "range_sample": np.arange(6),
+            },
+        )
+        masks.append(detect_schools(ds, cfg))
+
+    np.testing.assert_array_equal(masks[0].values, masks[1].values)
+    assert int(masks[0].values[1].sum()) == 0
+    assert int(masks[0].values[4:14, 1:5].sum()) == 40
+
+
+def test_detect_schools_does_not_mutate_sv_on_descending_depth():
+    """Invariant #1: descending vertical coordinates must never mutate input Sv in place."""
+    sv = np.full((1, 6, 8), -80.0)
+    sv[0, 1:5, 1:4] = -40.0
+    original = sv.copy()
+    ds = xr.Dataset(
+        {
+            "Sv": (("channel", "ping_time", "range_sample"), sv),
+            "depth": ("range_sample", np.arange(8, dtype=float)[::-1]),
+        },
+        coords={"channel": ["A"], "ping_time": np.arange(6), "range_sample": np.arange(8)},
+    )
+    cfg = {"school_detection": {"mincan": [1.0, 2.0], "minsho": [1.0, 2.0], "maxlink": [0.0, 0.0]}}
+
+    mask = detect_schools(ds, cfg)
+    np.testing.assert_array_equal(ds["Sv"].values, original)
+    assert int(mask.values[1:5, 1:4].sum()) == 12
+    assert int(mask.values[:, 4:].sum()) == 0

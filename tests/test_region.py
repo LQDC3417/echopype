@@ -225,3 +225,68 @@ def test_crop_sv_by_region_masks_every_channel_without_changing_input():
         np.testing.assert_array_equal(result[name].values[:, :, 1:],
                                       ds[name].values[:, :, 1:])
         assert np.isfinite(ds[name].values).all()
+
+
+def test_region_uses_physical_depth_consistent_with_integration():
+    from src.core.lines import LineManager
+    from src.core.region import (
+        AnalysisRegion,
+        crop_sv_by_line_region,
+        depths_to_sample_indices,
+        sample_indices_to_depths,
+    )
+
+    times = np.datetime64("2026-01-01") + np.arange(2).astype("timedelta64[s]")
+    er = np.broadcast_to(np.arange(6, dtype=float), (1, 2, 6)).copy()
+    depth = er + 2.0  # 2m transducer draft offset
+    ds = xr.Dataset(
+        {
+            "Sv": (("channel", "ping_time", "range_sample"), np.full((1, 2, 6), -50.0)),
+            "echo_range": (("channel", "ping_time", "range_sample"), er),
+            "depth": (("channel", "ping_time", "range_sample"), depth),
+        },
+        coords={"channel": ["A"], "ping_time": times, "range_sample": np.arange(6)},
+    )
+    lm = LineManager()
+    lm.set_offset("surface", 2.0)
+    lm.set_line_data("bottom", np.full(2, 4.0), times, kind="manual")
+
+    cropped, excluded = crop_sv_by_line_region(ds, lm, AnalysisRegion("surface", "bottom"))
+    assert excluded == 0
+    retained = ds["depth"].values[0, 0, np.isfinite(cropped["Sv"].values[0, 0])]
+    np.testing.assert_allclose(retained, [2.0, 3.0, 4.0])
+
+    # Round-trip conversions use physical depth as well
+    samples = depths_to_sample_indices(depth[0], np.array([2.0, 4.0]))
+    np.testing.assert_allclose(samples, [0.0, 2.0])
+    np.testing.assert_allclose(sample_indices_to_depths(depth[0], samples), [2.0, 4.0])
+
+
+def test_bottom_depth_to_sample_indices_2d_variable_spacing_and_1d_trailing_nan():
+    er_2d = np.array([[0.0, 1.0, 2.0, 3.0, 4.0, 5.0], [0.0, 2.0, 4.0, 6.0, 8.0, 10.0]])
+    indices = bottom_depth_to_sample_indices(np.array([4.0, 4.0]), er_2d)
+    np.testing.assert_allclose(indices, [4.0, 2.0])
+
+    er_1d_nan = np.array([0.0, 1.0, 2.0, 3.0, np.nan, np.nan])
+    idx_1d = bottom_depth_to_sample_indices(np.array([2.0, 10.0]), er_1d_nan)
+    np.testing.assert_allclose(idx_1d, [2.0, 3.0])
+
+
+def test_get_vertical_coords_picks_longest_ping_and_extrapolates_tail_nan():
+    from src.core.utils import get_vertical_coords
+
+    depth = np.full((2, 50), np.nan)
+    depth[0, :10] = np.arange(10, dtype=float)
+    depth[1, :49] = np.arange(49, dtype=float)
+    ds = xr.Dataset(
+        {
+            "Sv": (("ping_time", "range_sample"), np.zeros((2, 50))),
+            "depth": (("ping_time", "range_sample"), depth),
+        },
+        coords={"ping_time": [0, 1], "range_sample": np.arange(50)},
+    )
+    coords = get_vertical_coords(ds)
+    assert coords.shape == (50,)
+    assert coords[9] == 9.0
+    assert coords[48] == 48.0
+    assert coords[49] == 49.0  # extrapolated linearly, not clamped to 9.0 or 48.0

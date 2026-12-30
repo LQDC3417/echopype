@@ -33,7 +33,7 @@ def sv_to_linear(Sv: np.ndarray) -> np.ndarray:
     return np.where(np.isfinite(Sv), 10.0 ** (Sv / 10.0), np.nan)
 
 
-def get_sv_array(ds_Sv: xr.Dataset) -> np.ndarray:
+def get_sv_array(ds_Sv: xr.Dataset, source: str | None = None) -> np.ndarray:
     """获取 Sv 2D 数组，优先使用去噪后的 Sv_corrected。
 
     Returns
@@ -41,56 +41,163 @@ def get_sv_array(ds_Sv: xr.Dataset) -> np.ndarray:
     np.ndarray
         shape=(n_pings, n_samples)
     """
-    var = "Sv_corrected" if "Sv_corrected" in ds_Sv else "Sv"
+    if source not in (None, "Sv", "Sv_corrected"):
+        raise ValueError("source must be 'Sv' or 'Sv_corrected'")
+    var = source or ("Sv_corrected" if "Sv_corrected" in ds_Sv else "Sv")
+    if var not in ds_Sv and var == "Sv_corrected":
+        var = "Sv"
     sv = ds_Sv[var]
     if "channel" in sv.dims:
         sv = sv.isel(channel=0)
     return sv.transpose("ping_time", "range_sample").values
 
 
+def _extract_best_1d_profile(values: np.ndarray) -> np.ndarray:
+    """从 1D/2D 垂直坐标数组中提取有效覆盖最长的 1D 剖面，并用其他 ping 补齐缺失列。"""
+    vals = np.asarray(values, dtype=np.float64)
+    if vals.ndim == 1:
+        return vals.copy()
+    finite = np.isfinite(vals)
+    counts = finite.sum(axis=1)
+    if counts.size == 0 or counts.max() == 0:
+        return np.full(vals.shape[1], np.nan, dtype=np.float64)
+    best_ping = int(np.argmax(counts))
+    coords = vals[best_ping].copy()
+    missing = ~np.isfinite(coords)
+    if missing.any():
+        miss_indices = np.flatnonzero(missing)
+        col_has_finite = finite[:, miss_indices].any(axis=0)
+        if col_has_finite.any():
+            fill_cols = miss_indices[col_has_finite]
+            first_valid_rows = np.argmax(finite[:, fill_cols], axis=0)
+            coords[fill_cols] = vals[first_valid_rows, fill_cols]
+    return coords
+
+
+def _fill_1d_nans_monotonic(coords: np.ndarray, fallback: np.ndarray) -> np.ndarray:
+    """内部 NaN 线性插值，首尾 NaN 按有效步长中位数线性外推（避免钳平）。"""
+    out = np.asarray(coords, dtype=np.float64).copy()
+    finite = np.isfinite(out)
+    if not finite.any():
+        return np.asarray(fallback, dtype=np.float64).copy()
+    if finite.all():
+        return out
+    valid_idx = np.flatnonzero(finite)
+    valid_vals = out[valid_idx]
+    all_idx = np.arange(len(out))
+    inner = (all_idx > valid_idx[0]) & (all_idx < valid_idx[-1]) & (~finite)
+    if inner.any():
+        out[inner] = np.interp(all_idx[inner], valid_idx, valid_vals)
+    if valid_idx.size >= 2:
+        step_diffs = np.diff(valid_vals) / np.diff(valid_idx)
+        pos = step_diffs[np.isfinite(step_diffs) & (step_diffs > 0)]
+        neg = step_diffs[np.isfinite(step_diffs) & (step_diffs < 0)]
+        if pos.size:
+            dr = float(np.median(pos))
+        elif neg.size:
+            dr = float(np.median(neg))
+        else:
+            dr = 1.0
+    else:
+        dr = 1.0
+    first = int(valid_idx[0])
+    if first > 0:
+        lead_idx = np.arange(first)
+        out[lead_idx] = out[first] + (lead_idx - first) * dr
+    last = int(valid_idx[-1])
+    if last < len(out) - 1:
+        trail_idx = np.arange(last + 1, len(out))
+        out[trail_idx] = out[last] + (trail_idx - last) * dr
+    return out
+
+
+def get_vertical_coords_2d(
+    ds_Sv: xr.Dataset,
+    n_pings: int | None = None,
+    *,
+    require_physical: bool = False,
+) -> np.ndarray:
+    """获取逐 ping 2D 垂直坐标 ``(n_pings, n_samples)``（depth 优先，回退 echo_range）。
+
+    保留各 ping 的真实 NaN 与变间距；仅当无物理坐标且 ``require_physical=False``
+    时回退到 ``range_sample`` 索引。
+    """
+    if n_pings is None:
+        if "ping_time" in ds_Sv.sizes:
+            n_pings = int(ds_Sv.sizes["ping_time"])
+        elif "ping_time" in ds_Sv.coords:
+            n_pings = int(np.asarray(ds_Sv["ping_time"].values).size)
+        else:
+            n_pings = 1
+
+    coord_name = None
+    for candidate in ("depth", "echo_range"):
+        if candidate in ds_Sv:
+            coord_name = candidate
+            break
+
+    if coord_name is None:
+        if require_physical:
+            raise ValueError("Dataset has no depth or echo_range in metres")
+        logger.warning("数据集中无 depth/echo_range，使用 range_sample 作为 fallback（单位为 sample index，非米）")
+        rs = np.asarray(ds_Sv["range_sample"].values, dtype=np.float64)
+        return np.broadcast_to(rs, (n_pings, rs.size))
+
+    data = ds_Sv[coord_name]
+    if "channel" in data.dims:
+        data = data.isel(channel=0)
+    if "ping_time" in data.dims and "range_sample" in data.dims:
+        data = data.transpose("ping_time", "range_sample")
+    elif "range_sample" in data.dims:
+        data = data.transpose("range_sample")
+    for dim in list(data.dims):
+        if dim not in ("ping_time", "range_sample") and data.sizes[dim] == 1:
+            data = data.isel({dim: 0})
+
+    values = np.asarray(data.values, dtype=np.float64)
+    if values.ndim == 1:
+        return np.broadcast_to(values, (n_pings, values.size))
+    if values.ndim != 2 or values.shape[0] != n_pings:
+        raise ValueError("vertical coordinate ping count does not match Sv")
+    return values
+
+
 def get_vertical_coords(ds_Sv: xr.Dataset) -> np.ndarray:
-    """获取垂直坐标（depth 优先，fallback 到 echo_range → range_sample）。
+    """获取 1D 代表垂直坐标（depth 优先，fallback 到 echo_range → range_sample）。
+
+    当存在多个 ping 时选取有效样本最多的 ping 并从其他 ping 补齐缺失列；
+    残余首尾 NaN 按有效步长线性外推，避免钳平。
 
     Returns
     -------
     np.ndarray
         1D 垂直坐标数组，shape=(n_samples,)
     """
-    range_sample = ds_Sv["range_sample"].values
+    range_sample = np.asarray(ds_Sv["range_sample"].values, dtype=np.float64)
 
-    if "depth" in ds_Sv:
-        depth_data = ds_Sv["depth"]
-        if "channel" in depth_data.dims:
-            depth_data = depth_data.isel(channel=0)
-        if "ping_time" in depth_data.dims:
-            depth_data = depth_data.isel(ping_time=0)
-        coords = depth_data.transpose("range_sample").values
-    elif "echo_range" in ds_Sv:
-        # 取数逻辑复用 region.get_echo_range_1d（channel 压缩 + 取第一 ping）
-        from src.core.region import get_echo_range_1d
-        er = get_echo_range_1d(ds_Sv)
-        if er is None:
-            logger.warning("echo_range 数据为空，使用 range_sample 作为 fallback")
-            coords = range_sample.astype(float)
-        else:
-            coords = er
-    else:
+    coord_name = None
+    for candidate in ("depth", "echo_range"):
+        if candidate in ds_Sv:
+            coord_name = candidate
+            break
+
+    if coord_name is None:
         logger.warning("数据集中无 depth/echo_range，使用 range_sample 作为 fallback（单位为 sample index，非米）")
-        coords = range_sample.astype(float)
+        return range_sample
 
-    if np.any(np.isnan(coords)):
-        valid_mask = ~np.isnan(coords)
-        if np.any(valid_mask):
-            valid_indices = np.where(valid_mask)[0]
-            coords = np.interp(
-                np.arange(len(coords)),
-                valid_indices,
-                coords[valid_mask],
-            )
-        else:
-            coords = range_sample.astype(float)
+    data = ds_Sv[coord_name]
+    if "channel" in data.dims:
+        data = data.isel(channel=0)
+    if "ping_time" in data.dims and "range_sample" in data.dims:
+        data = data.transpose("ping_time", "range_sample")
+    elif "range_sample" in data.dims:
+        data = data.transpose("range_sample")
+    for dim in list(data.dims):
+        if dim not in ("ping_time", "range_sample") and data.sizes[dim] == 1:
+            data = data.isel({dim: 0})
 
-    return coords
+    coords = _extract_best_1d_profile(data.values)
+    return _fill_1d_nans_monotonic(coords, range_sample)
 
 
 def depth_resolution(depth: np.ndarray) -> float:

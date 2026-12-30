@@ -34,7 +34,7 @@
 
 ## 下载（Windows 绿色版）
 
-当前版本 **2.0.0**。从 [Releases](https://github.com/LQDC3417/echopype/releases) 下载 `Echogram-2.0.0-win64.zip`，解压后运行 `Echogram\Echogram.exe`，无需安装 Python。更新内容见 [发布说明](docs/release-notes-2.0.0.md)。
+当前版本 **2.0.1**。从 [Releases](https://github.com/LQDC3417/echopype/releases) 下载 `Echogram-2.0.1-win64.zip`，解压后运行 `Echogram\Echogram.exe`，无需安装 Python。更新内容见 [发布说明](docs/release-notes-2.0.1.md)。
 
 打包方法（开发者）：`python -m PyInstaller --noconfirm --clean echopype.spec`；打包后可用 `dist\Echogram\Echogram.exe --smoke-test <file.raw> <report.txt>` 自检。
 

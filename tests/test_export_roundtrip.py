@@ -1,4 +1,6 @@
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -189,3 +191,97 @@ def test_gui_export_conflict_cancel_writes_nothing(monkeypatch, tmp_path):
 
     assert calls == ["导出已取消，未写入文件"]
     assert existing.read_text(encoding="utf-8") == "keep"
+
+
+def test_netcdf_failed_overwrite_preserves_existing_file(tmp_path):
+    """R03: failed netCDF overwrite must keep previous valid file and leave no temp files."""
+    nc_path = tmp_path / "overwrite.nc"
+    dataset = xr.Dataset({"Sv": (("ping_time", "range_sample"), [[-50.0, -51.0]])})
+    export_to_netcdf(dataset, nc_path)
+    original_bytes = nc_path.read_bytes()
+
+    broken = dataset.copy()
+    broken.attrs["flag"] = True  # h5netcdf rejects bool attrs
+    with pytest.raises(Exception):
+        export_to_netcdf(broken, nc_path)
+
+    assert nc_path.read_bytes() == original_bytes
+    assert not list(tmp_path.glob("*.tmp*"))
+
+
+def test_zarr_failed_overwrite_preserves_existing_directory(tmp_path, monkeypatch):
+    """R03: failed Zarr overwrite must keep previous valid directory untouched."""
+    zarr_dir = tmp_path / "sv_data.zarr"
+    export_to_zarr(xr.Dataset({"Sv": ("sample", [-50.0])}), zarr_dir)
+    marker = zarr_dir / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+
+    def boom(self, target, *args, **kwargs):
+        Path(target).mkdir(parents=True, exist_ok=True)
+        raise RuntimeError("simulated zarr write failure")
+
+    monkeypatch.setattr(xr.Dataset, "to_zarr", boom)
+    with pytest.raises(RuntimeError, match="simulated zarr write failure"):
+        export_to_zarr(xr.Dataset({"Sv": ("sample", [-60.0])}), zarr_dir, overwrite=True)
+
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert not list(tmp_path.glob("*.tmp"))
+    assert not list(tmp_path.glob("*.bak"))
+
+
+def test_gui_export_failure_reports_error_and_preserves_old_file(monkeypatch, tmp_path):
+    """R03: GUI export catches write failure, shows error dialog, and avoids success status."""
+    existing = tmp_path / "sv_data.nc"
+    dataset = xr.Dataset({"Sv": (("ping_time", "range_sample"), [[-50.0]])})
+    export_to_netcdf(dataset, existing)
+    original_bytes = existing.read_bytes()
+
+    broken = dataset.copy()
+    broken.attrs["flag"] = True
+
+    class Dialog:
+        Accepted = 1
+
+        def __init__(self, _parent):
+            pass
+
+        def exec(self):
+            return self.Accepted
+
+        def get_formats(self):
+            return ["netcdf"]
+
+        def get_content(self):
+            return {"sv": True, "schools": False, "grid": False}
+
+    errors = []
+    statuses = []
+    monkeypatch.setattr(interaction_handlers, "ExportDialog", Dialog)
+    monkeypatch.setattr(
+        interaction_handlers.QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: interaction_handlers.QMessageBox.Yes,
+    )
+    monkeypatch.setattr(
+        interaction_handlers.QMessageBox,
+        "critical",
+        lambda _parent, _title, msg: errors.append(msg),
+    )
+
+    host = type("Host", (), {})()
+    host._config = {"output": {"dir": str(tmp_path)}}
+    host._ds_Sv = broken
+    host._get_analysis_ds = lambda: broken
+    host._schools_df = None
+    host._integration_df = None
+    host._input_incomplete = False
+    host._ensure_result_exportable = lambda *_names: True
+    host._append_error_message = lambda msg: errors.append(msg)
+    host.statusbar = type("StatusBar", (), {"set_status": lambda self, text: statuses.append(text)})()
+
+    InteractionMixin._export(host)
+
+    assert len(errors) == 2
+    assert "sv_data.nc" in errors[0]
+    assert statuses and "导出完成" not in statuses[-1]
+    assert existing.read_bytes() == original_bytes

@@ -34,6 +34,13 @@ def _smoke_test(raw_path: str, report_path: str) -> int:
         echodata = open_single_file(Path(raw_path), config)
         ds_sv = process_single_file(echodata, config)
         lines.append(f"Sv dims: {dict(ds_sv['Sv'].sizes)}")
+        if "bottom_depth" in ds_sv:
+            import numpy as np
+
+            bottom = np.asarray(ds_sv["bottom_depth"].values, dtype=float)
+            valid = bottom[np.isfinite(bottom)]
+            max_d = f"{float(valid.max()):.3f} m" if valid.size else "none"
+            lines.append(f"bottom_depth: {valid.size}/{bottom.size} valid (max {max_d})")
         lines.append("RESULT: OK")
         code = 0
     except Exception:

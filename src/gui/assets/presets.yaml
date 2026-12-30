@@ -17,12 +17,20 @@ presets:
         low_Sv_dB: -150.0
       bottom_detection:
         method: "enhanced"
+        source: "Sv_corrected"
+        search_min: 2.0
+        search_max: null
         threshold: -40.0
         offset_m: 0.5
         peak_threshold: -40.0
         discrimination_threshold: -50.0
         validation_window: 15
         smoothing_window: 11
+        backstep: 25.0
+        max_slope_m_per_ping: 2.0
+        min_echo_length_m: 0.0
+        second_echo_suppression: true
+        max_dropout_pings: 10
     school_detection:
       method: "advanced"
       thr: -55.0
@@ -48,12 +56,20 @@ presets:
         low_Sv_dB: -150.0
       bottom_detection:
         method: "enhanced"
+        source: "Sv_corrected"
+        search_min: 2.0
+        search_max: null
         threshold: -35.0
         offset_m: 0.5
         peak_threshold: -35.0
         discrimination_threshold: -45.0
         validation_window: 20
         smoothing_window: 15
+        backstep: 25.0
+        max_slope_m_per_ping: 2.0
+        min_echo_length_m: 0.0
+        second_echo_suppression: true
+        max_dropout_pings: 10
     school_detection:
       method: "advanced"
       thr: -50.0
@@ -79,11 +95,17 @@ presets:
         low_Sv_dB: -150.0
       bottom_detection:
         method: "afsc"
+        source: "Sv_corrected"
         threshold: -45.0
         offset_m: 1.0
         search_min: 15.0
+        search_max: null
         window_len: 15
         backstep: 40.0
+        max_slope_m_per_ping: 2.0
+        min_echo_length_m: 0.0
+        second_echo_suppression: true
+        max_dropout_pings: 10
     school_detection:
       method: "advanced"
       thr: -60.0
@@ -109,8 +131,16 @@ presets:
         low_Sv_dB: -150.0
       bottom_detection:
         method: "basic"
+        source: "Sv_corrected"
         threshold: -40.0
         offset_m: 0.5
+        search_min: 2.0
+        search_max: null
+        backstep: 25.0
+        max_slope_m_per_ping: 2.0
+        min_echo_length_m: 0.0
+        second_echo_suppression: true
+        max_dropout_pings: 10
     school_detection:
       method: "echoview"
       thr: -55.0
