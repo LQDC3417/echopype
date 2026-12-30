@@ -7,6 +7,18 @@ import xarray as xr
 from src.core.school import detect_schools, schools_to_dataframe
 
 
+def test_school_mean_uses_linear_power_and_ignores_missing_samples():
+    ds = _make_mock_sv()
+    ds["Sv"][:] = -90.
+    ds["Sv"][10:30, 20:40] = np.tile([-40., -60.], (20, 10))
+    mask = detect_schools(ds, {"school_detection": {"thr": -65.}})
+    assert mask.sum().item() == 400
+    np.testing.assert_allclose(schools_to_dataframe(mask, ds).mean_sv, [-42.96708622])
+
+    ds["Sv_corrected"] = xr.full_like(ds.Sv, np.nan)
+    assert schools_to_dataframe(mask, ds).mean_sv.isna().all()
+
+
 def _make_mock_sv(n_pings=50, n_samples=100):
     """创建模拟 Sv 数据"""
     np.random.seed(42)

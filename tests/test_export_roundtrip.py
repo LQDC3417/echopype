@@ -285,3 +285,106 @@ def test_gui_export_failure_reports_error_and_preserves_old_file(monkeypatch, tm
     assert "sv_data.nc" in errors[0]
     assert statuses and "导出完成" not in statuses[-1]
     assert existing.read_bytes() == original_bytes
+
+
+def test_real_sed_csv_and_excel_roundtrip_and_atomic_failure(tmp_path, monkeypatch):
+    from src.core.export import export_real_sed_to_csv
+
+    targets = pd.DataFrame({"target_id": [1, 2], "ts_db": [-42.5, -39.0], "depth_m": [12.0, 18.5]})
+    grid = pd.DataFrame({"interval": [0], "n_targets": [2], "mean_ts_db": [-40.4]})
+
+    csv_path = export_real_sed_to_csv(targets, tmp_path / "sed_targets.csv")
+    pd.testing.assert_frame_equal(pd.read_csv(csv_path), targets)
+
+    original = csv_path.read_bytes()
+
+    def boom(self, *_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", boom)
+    with pytest.raises(OSError, match="disk full"):
+        export_real_sed_to_csv(targets, csv_path)
+    assert csv_path.read_bytes() == original
+
+    xlsx = export_to_excel(
+        None,
+        None,
+        tmp_path / "results.xlsx",
+        sed_targets_df=targets,
+        sed_grid_df=grid,
+    )
+    assert pd.ExcelFile(xlsx).sheet_names == ["单体目标", "SED网格"]
+    pd.testing.assert_frame_equal(pd.read_excel(xlsx, sheet_name="单体目标"), targets)
+    pd.testing.assert_frame_equal(pd.read_excel(xlsx, sheet_name="SED网格"), grid)
+
+
+def test_export_dialog_and_handler_support_real_sed_and_stale_guard(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from src.gui.export_dialog import ExportDialog
+
+    QApplication.instance() or QApplication([])
+    dlg = ExportDialog()
+    assert dlg.get_content()["real_sed"] is False
+    dlg.chk_real_sed.setChecked(True)
+    assert dlg.get_content()["real_sed"] is True
+
+    targets = pd.DataFrame({"target_id": [1], "ts_db": [-41.0]})
+    grid = pd.DataFrame({"interval": [0], "n_targets": [1]})
+
+    class _Dialog:
+        Accepted = 1
+
+        def __init__(self, _parent):
+            pass
+
+        def exec(self):
+            return self.Accepted
+
+        def get_formats(self):
+            return ["csv", "excel"]
+
+        def get_content(self):
+            return {"sv": False, "schools": False, "grid": False, "real_sed": True}
+
+    monkeypatch.setattr(interaction_handlers, "ExportDialog", _Dialog)
+    statuses = []
+    checked = []
+
+    host = type("Host", (), {})()
+    host._config = {"output": {"dir": str(tmp_path)}}
+    host._ds_Sv = None
+    host._schools_df = None
+    host._integration_df = None
+    host._real_sed_df = targets
+    host._real_sed_grid_df = grid
+    host._input_incomplete = False
+    host._ensure_result_exportable = lambda *names: checked.append(names) or False
+    host.statusbar = type("StatusBar", (), {"set_status": lambda self, text: statuses.append(text)})()
+
+    # Stale guard blocks export when _ensure_result_exportable returns False.
+    InteractionMixin._export(host)
+    assert checked == [("real_sed",)]
+    assert not (tmp_path / "sed_targets.csv").exists()
+    assert not (tmp_path / "sed_grid.csv").exists()
+    assert not (tmp_path / "results.xlsx").exists()
+
+    # Fresh export writes both CSVs and Excel sheets.
+    host._ensure_result_exportable = lambda *_names: True
+    InteractionMixin._export(host)
+    assert (tmp_path / "sed_targets.csv").exists()
+    assert (tmp_path / "sed_grid.csv").exists()
+    assert pd.ExcelFile(tmp_path / "results.xlsx").sheet_names == ["单体目标", "SED网格"]
+    assert statuses and "导出完成" in statuses[-1]
+
+    # Overwrite prompt lists sed_targets.csv & sed_grid.csv and cancel leaves files untouched.
+    prompts = []
+    old_targets = (tmp_path / "sed_targets.csv").read_bytes()
+    monkeypatch.setattr(
+        interaction_handlers.QMessageBox,
+        "question",
+        lambda _parent, _title, text, *_args: prompts.append(text) or interaction_handlers.QMessageBox.No,
+    )
+    InteractionMixin._export(host)
+    assert prompts and "sed_targets.csv" in prompts[0] and "sed_grid.csv" in prompts[0]
+    assert (tmp_path / "sed_targets.csv").read_bytes() == old_targets

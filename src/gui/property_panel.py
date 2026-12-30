@@ -13,9 +13,13 @@
 from pathlib import Path
 
 import yaml
-from PySide6.QtCore import QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QSettings, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
+    QColorDialog,
+    QDialog,
+    QDialogButtonBox,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -23,10 +27,14 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -36,8 +44,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.gui.icons import icon
+from src.gui.collapsible_section import CollapsibleSection
 from src.gui.i18n import T
+from src.viz.echogram_viewport import (
+    DEFAULT_BOTTOM_WIDTH, DEFAULT_GRID_ALPHA, DEFAULT_SURFACE_WIDTH,
+    LINE_WIDTH_RANGE, MAX_GRID_ALPHA,
+)
 
 # 预设配置文件路径
 PRESETS_FILE = Path(__file__).parent / "assets" / "presets.yaml"
@@ -118,6 +130,14 @@ class FileInfoTab(QWidget):
             self.row_samples.set_value(str(n_samples))
 
 
+class _NoisePolicyCheckBox(QCheckBox):
+    """三态仅用于显示旧项目未知策略；用户点击只在未选/已选间切换。"""
+
+    def nextCheckState(self):
+        state = Qt.Unchecked if self.checkState() == Qt.Checked else Qt.Checked
+        self.setCheckState(state)
+
+
 class ProcessingTab(QWidget):
     """处理参数标签页"""
 
@@ -128,17 +148,10 @@ class ProcessingTab(QWidget):
     real_sed_params_changed = Signal(dict)
     surface_line_changed = Signal(float)
     detect_schools_clicked = Signal()
-    stats_clicked = Signal()
-    quality_check_clicked = Signal()
-    multifreq_clicked = Signal()
-    sv_stats_clicked = Signal()
-    transect_split_clicked = Signal()
     integration_clicked = Signal()
     real_sed_clicked = Signal()
     detect_bottom_clicked = Signal()
     draw_bottom_clicked = Signal()
-    update_bottom_clicked = Signal()
-    apply_all_clicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -174,16 +187,15 @@ class ProcessingTab(QWidget):
         self.combo_preset = QComboBox()
         for key, preset in self._presets.items():
             self.combo_preset.addItem(preset["name"], key)
+            self.combo_preset.setItemData(
+                self.combo_preset.count() - 1, preset.get("description", ""), Qt.ToolTipRole
+            )
 
         self.btn_load_preset = QPushButton(T("preset_load"))
         self.btn_load_preset.clicked.connect(self._on_load_preset)
 
-        self.btn_save_preset = QPushButton(T("preset_save"))
-        self.btn_save_preset.clicked.connect(self._on_save_preset)
-
         preset_layout.addWidget(self.combo_preset, 1)
         preset_layout.addWidget(self.btn_load_preset)
-        preset_layout.addWidget(self.btn_save_preset)
         preset_group.setLayout(preset_layout)
         layout.addWidget(preset_group)
 
@@ -205,7 +217,7 @@ class ProcessingTab(QWidget):
         self.spin_snr.setRange(0, 30)
         self.spin_snr.setValue(3.0)
         self.spin_snr.setSuffix(" dB")
-        self.chk_noise_enabled = QCheckBox(T("noise_policy_enabled"))
+        self.chk_noise_enabled = _NoisePolicyCheckBox(T("noise_policy_enabled"))
         self.chk_noise_enabled.setToolTip(T("noise_policy_tip"))
         self.chk_noise_enabled.setTristate(True)
 
@@ -251,6 +263,8 @@ class ProcessingTab(QWidget):
         self.bottom_layout.addRow(T("bottom_method"), self.combo_bottom_method)
 
         self.combo_bottom_source = QComboBox()
+        self.combo_bottom_source.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_bottom_source.setMinimumContentsLength(12)
         self.combo_bottom_source.addItem(T("bottom_source_corrected"), "Sv_corrected")
         self.combo_bottom_source.addItem(T("bottom_source_raw"), "Sv")
         self.bottom_layout.addRow(T("bottom_source"), self.combo_bottom_source)
@@ -353,15 +367,12 @@ class ProcessingTab(QWidget):
         self.btn_detect_bottom = QPushButton(T("btn_detect_bottom"))
         self.btn_detect_bottom.setProperty("cssClass", "primary")
         self.btn_draw_bottom = QPushButton(T("btn_draw_bottom"))
-        self.btn_update_bottom = QPushButton(T("btn_update_bottom"))
         btn_layout = QHBoxLayout()
         btn_layout.addWidget(self.btn_detect_bottom)
         btn_layout.addWidget(self.btn_draw_bottom)
-        btn_layout.addWidget(self.btn_update_bottom)
         self.bottom_layout.addRow(btn_layout)
         self.btn_detect_bottom.clicked.connect(self.detect_bottom_clicked)
         self.btn_draw_bottom.clicked.connect(self.draw_bottom_clicked)
-        self.btn_update_bottom.clicked.connect(self.update_bottom_clicked)
         bottom_group.setLayout(self.bottom_layout)
         layout.addWidget(bottom_group)
         self._on_bottom_method_changed("enhanced")
@@ -534,19 +545,6 @@ class ProcessingTab(QWidget):
         self.integration_group.setLayout(integration_layout)
         layout.addWidget(self.integration_group)
 
-        # ── 质量检查 ──
-        self.btn_quality = QPushButton(T("btn_quality_check"))
-        self.btn_quality.clicked.connect(self.quality_check_clicked)
-
-        # ── 多频分析 ──
-        self.btn_multifreq = QPushButton(T("btn_multifreq"))
-        self.btn_multifreq.clicked.connect(self.multifreq_clicked)
-
-        btn_layout2 = QHBoxLayout()
-        btn_layout2.addWidget(self.btn_quality)
-        btn_layout2.addWidget(self.btn_multifreq)
-        layout.addLayout(btn_layout2)
-
         # ── 真实 SED（分裂波束）──
         self.real_sed_group = QGroupBox(T("single_target_real_group"))
         real_sed_layout = QFormLayout()
@@ -610,19 +608,6 @@ class ProcessingTab(QWidget):
         self.real_sed_group.setLayout(real_sed_layout)
         layout.addWidget(self.real_sed_group)
 
-        # ── Sv 统计摘要 ──
-        self.btn_sv_stats = QPushButton(T("btn_sv_stats"))
-        self.btn_sv_stats.clicked.connect(self.sv_stats_clicked)
-
-        # ── Transect 分段 ──
-        self.btn_transect = QPushButton(T("btn_transect_split"))
-        self.btn_transect.clicked.connect(self.transect_split_clicked)
-
-        btn_layout4 = QHBoxLayout()
-        btn_layout4.addWidget(self.btn_sv_stats)
-        btn_layout4.addWidget(self.btn_transect)
-        layout.addLayout(btn_layout4)
-
         layout.addStretch()
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -638,7 +623,14 @@ class ProcessingTab(QWidget):
             if PRESETS_FILE.exists():
                 with open(PRESETS_FILE, 'r', encoding='utf-8') as f:
                     data = yaml.safe_load(f)
-                    return data.get("presets", {})
+                presets = data.get("presets", {})
+                for preset in presets.values():
+                    # 旧版和自定义预设没有翻译键，保留文件中的原文。
+                    for field in ("name", "description"):
+                        key = preset.get(f"{field}_key")
+                        if key and (text := T(key)) != key:
+                            preset[field] = text
+                return presets
         except Exception:
             pass
         return {"default": {"name": T("fileset_default_name"), "description": ""}}
@@ -655,20 +647,6 @@ class ProcessingTab(QWidget):
             self.load_from_config(config)
             QMessageBox.information(self, T("preset_loaded"),
                                     T("preset_loaded_msg", name=preset['name']))
-
-    def _on_save_preset(self):
-        """保存当前配置为自定义预设"""
-        config = self.get_all_config()
-        custom_presets = self._settings.value("custom_presets", {})
-        if not isinstance(custom_presets, dict):
-            custom_presets = {}
-        custom_presets["custom"] = {
-            "name": T("fileset_default_name"),
-            "description": "",
-            **config,
-        }
-        self._settings.setValue("custom_presets", custom_presets)
-        QMessageBox.information(self, T("preset_saved"), T("preset_saved_msg"))
 
     def _restore_settings(self):
         """恢复上次保存的配置"""
@@ -1041,6 +1019,7 @@ class ProcessingTab(QWidget):
 class StatsTab(QWidget):
     """统计结果标签页"""
 
+    stats_clicked = Signal()
     integration_requested = Signal()
 
     def __init__(self, parent=None):
@@ -1048,6 +1027,10 @@ class StatsTab(QWidget):
         layout = QVBoxLayout(self)
         layout.setSpacing(8)
         layout.setContentsMargins(8, 8, 8, 8)
+
+        self.btn_full_results = QPushButton(T("stats_full_results"))
+        self.btn_full_results.clicked.connect(self.stats_clicked)
+        layout.addWidget(self.btn_full_results)
 
         # ── 鱼群列表 ──
         schools_group = QGroupBox(T("stats_school_list"))
@@ -1072,7 +1055,7 @@ class StatsTab(QWidget):
         schools_group.setLayout(schools_layout)
         layout.addWidget(schools_group, 1)
 
-        # 信息页只显示摘要，完整结果集中在积分页。
+        # 在信息页保留积分摘要和跳转入口。
         integ_group = QGroupBox(T("tab_echo_integration"))
         integ_layout = QVBoxLayout()
         integ_layout.setContentsMargins(8, 10, 8, 8)
@@ -1121,6 +1104,9 @@ class DisplaySettingsPanel(QWidget):
 
     display_params_changed = Signal(str, float, float)
     grid_overlay_toggled = Signal(bool)
+    grid_alpha_changed = Signal(float)
+    grid_labels_toggled = Signal(bool)
+    line_widths_changed = Signal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1129,20 +1115,20 @@ class DisplaySettingsPanel(QWidget):
 
         self.combo_cmap = QComboBox()
         self.combo_cmap.setObjectName("displayColorMap")
-        self.combo_cmap.addItems(["jet", "viridis", "inferno", "gray"])
+        self.combo_cmap.addItems(["viridis", "jet", "inferno", "gray"])
         layout.addRow(T("toolbar_color"), self.combo_cmap)
 
         self.spin_vmin = QDoubleSpinBox()
         self.spin_vmin.setObjectName("displayVmin")
-        self.spin_vmin.setRange(-100.0, 0.0)
-        self.spin_vmin.setValue(-70.0)
+        self.spin_vmin.setRange(-200.0, 100.0)
+        self.spin_vmin.setValue(-90.0)
         self.spin_vmin.setSuffix(" dB")
         layout.addRow(T("toolbar_sv_min"), self.spin_vmin)
 
         self.spin_vmax = QDoubleSpinBox()
         self.spin_vmax.setObjectName("displayVmax")
-        self.spin_vmax.setRange(-100.0, 0.0)
-        self.spin_vmax.setValue(-20.0)
+        self.spin_vmax.setRange(-200.0, 100.0)
+        self.spin_vmax.setValue(-30.0)
         self.spin_vmax.setSuffix(" dB")
         layout.addRow(T("toolbar_sv_max"), self.spin_vmax)
 
@@ -1153,9 +1139,74 @@ class DisplaySettingsPanel(QWidget):
         layout.addRow(self.chk_grid_overlay)
         self.chk_grid_overlay.toggled.connect(self.grid_overlay_toggled)
 
+        self.grid_alpha = QSlider(Qt.Horizontal)
+        self.grid_alpha.setRange(0, round(MAX_GRID_ALPHA * 100))
+        self.lbl_grid_alpha = QLabel()
+        opacity = QHBoxLayout()
+        opacity.addWidget(self.grid_alpha, 1)
+        opacity.addWidget(self.lbl_grid_alpha)
+        layout.addRow(T("grid_opacity"), opacity)
+        self.grid_alpha.valueChanged.connect(self._opacity_changed)
+
+        self.chk_grid_labels = QCheckBox(T("show_grid_labels"))
+        self.chk_grid_labels.toggled.connect(self.grid_labels_toggled)
+        layout.addRow(self.chk_grid_labels)
+
+        self.spin_bottom_width = QDoubleSpinBox()
+        self.spin_surface_width = QDoubleSpinBox()
+        for spin, label in ((self.spin_bottom_width, "bottom_width"),
+                            (self.spin_surface_width, "surface_width")):
+            spin.setDecimals(1)
+            spin.setRange(*LINE_WIDTH_RANGE)
+            spin.setSingleStep(.2)
+            spin.setSuffix(T("width_unit"))
+            layout.addRow(T(label), spin)
+            spin.valueChanged.connect(self._widths_changed)
+
+        self.btn_reset_display = QPushButton(T("reset_display"))
+        self.btn_reset_display.setToolTip(T("reset_display_hint"))
+        self.btn_reset_display.clicked.connect(self.reset_style)
+        layout.addRow(self.btn_reset_display)
+        self.reset_style()
+
         self.combo_cmap.currentTextChanged.connect(self._emit_changed)
         self.spin_vmin.valueChanged.connect(self._emit_changed)
         self.spin_vmax.valueChanged.connect(self._emit_changed)
+
+    def _opacity_changed(self, value):
+        self.lbl_grid_alpha.setText(T("grid_percent", value=value))
+        self.grid_alpha_changed.emit(value / 100)
+
+    def _widths_changed(self):
+        self.line_widths_changed.emit(self.spin_bottom_width.value(), self.spin_surface_width.value())
+
+    def reset_style(self):
+        """仅重置叠加样式，保留当前项目的色图、dB 范围和网格开关。"""
+        self.grid_alpha.setValue(round(DEFAULT_GRID_ALPHA * 100))
+        self.chk_grid_labels.setChecked(True)
+        self.spin_bottom_width.setValue(DEFAULT_BOTTOM_WIDTH)
+        self.spin_surface_width.setValue(DEFAULT_SURFACE_WIDTH)
+
+    def bind_settings(self, settings: QSettings):
+        """主窗口启用持久化后调用，先恢复再监听，避免加载时覆盖其他项。"""
+        self.grid_alpha.setValue(round(100 * settings.value(
+            "display/gridAlpha", DEFAULT_GRID_ALPHA, type=float
+        )))
+        self.chk_grid_labels.setChecked(settings.value("display/gridLabels", True, type=bool))
+        self.spin_bottom_width.setValue(settings.value(
+            "display/bottomWidth", DEFAULT_BOTTOM_WIDTH, type=float
+        ))
+        self.spin_surface_width.setValue(settings.value(
+            "display/surfaceWidth", DEFAULT_SURFACE_WIDTH, type=float
+        ))
+        self.grid_alpha_changed.connect(lambda alpha: settings.setValue("display/gridAlpha", alpha))
+        self.grid_labels_toggled.connect(lambda show: settings.setValue("display/gridLabels", show))
+        self.spin_bottom_width.valueChanged.connect(
+            lambda width: settings.setValue("display/bottomWidth", width)
+        )
+        self.spin_surface_width.valueChanged.connect(
+            lambda width: settings.setValue("display/surfaceWidth", width)
+        )
 
     def _emit_changed(self, *_args):
         vmin = min(self.spin_vmin.value(), self.spin_vmax.value() - 0.1)
@@ -1175,46 +1226,46 @@ class DisplaySettingsPanel(QWidget):
         self.spin_vmax.blockSignals(False)
 
 
-class AccordionSection(QWidget):
-    """参考图风格的可折叠属性区块，内容仍由现有参数控件提供。"""
-
-    def __init__(self, title: str, icon_name: str, content: QWidget, parent=None):
+class OffsetLineDialog(QDialog):
+    def __init__(self, lines, active_id, parent=None):
         super().__init__(parent)
-        self.setObjectName("accordionSection")
-        self._content = content
+        self.setWindowTitle(T("line_create_offset"))
+        form = QFormLayout(self)
+        self.base = QComboBox()
+        for line in lines:
+            self.base.addItem(line.name, line.id)
+        index = self.base.findData(active_id)
+        self.base.setCurrentIndex(index if index >= 0 else max(0, self.base.findData("bottom")))
+        form.addRow(T("line_base"), self.base)
+        self.name = QLineEdit()
+        form.addRow(T("line_name"), self.name)
+        self.offset = QDoubleSpinBox()
+        self.offset.setRange(-10000, 10000)
+        self.offset.setValue(-0.5)
+        form.addRow(T("line_distance"), self.offset)
+        self.color = QPushButton()
+        self.color.clicked.connect(self._choose_color)
+        self._set_color(QColor("#F59E0B"))
+        form.addRow(T("line_color"), self.color)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+    def _choose_color(self):
+        color = QColorDialog.getColor(QColor(self.color.text()), self)
+        if color.isValid():
+            self._set_color(color)
 
-        self.header = QToolButton(self)
-        self.header.setObjectName("accordionHeader")
-        self.header.setText(title)
-        self.header.setIcon(icon(icon_name))
-        self.header.setIconSize(QSize(16, 16))
-        self.header.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.header.setArrowType(Qt.DownArrow)
-        self.header.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.header.setCheckable(True)
-        self.header.setChecked(True)
-        self.header.setToolTip(title)
-        self.header.toggled.connect(self.set_expanded)
-        layout.addWidget(self.header)
+    def _set_color(self, color):
+        self.color.setText(color.name())
+        self.color.setIcon(_line_swatch(color))
 
-        self.body = QWidget(self)
-        body_layout = QVBoxLayout(self.body)
-        body_layout.setContentsMargins(6, 6, 6, 8)
-        body_layout.setSpacing(6)
-        body_layout.addWidget(content)
-        layout.addWidget(self.body)
 
-    def set_expanded(self, expanded: bool) -> None:
-        self.header.setChecked(expanded)
-        self.header.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
-        self.body.setVisible(expanded)
-        self.header.setProperty("expanded", expanded)
-        self.header.style().unpolish(self.header)
-        self.header.style().polish(self.header)
+def _line_swatch(color):
+    swatch = QPixmap(14, 14)
+    swatch.fill(QColor(color))
+    return QIcon(swatch)
 
 
 class PropertyPanel(QWidget):
@@ -1228,15 +1279,10 @@ class PropertyPanel(QWidget):
     surface_line_changed = Signal(float)
     detect_schools_clicked = Signal()
     stats_clicked = Signal()
-    quality_check_clicked = Signal()
-    multifreq_clicked = Signal()
-    sv_stats_clicked = Signal()
-    transect_split_clicked = Signal()
     integration_clicked = Signal()
     real_sed_clicked = Signal()
     detect_bottom_clicked = Signal()
     draw_bottom_clicked = Signal()
-    update_bottom_clicked = Signal()
     apply_current_clicked = Signal()
     apply_all_clicked = Signal()
     export_clicked = Signal()
@@ -1255,15 +1301,12 @@ class PropertyPanel(QWidget):
             "btn_detect_schools",
             "btn_integration",
             "btn_real_sed",
-            "btn_quality",
-            "btn_multifreq",
-            "btn_sv_stats",
-            "btn_transect",
         ):
             btn = getattr(self.processing, btn_name, None)
             if btn is not None:
                 btn.setProperty("cssClass", None)
 
+        self._sections = {}
         self._tabs = QTabWidget()
         self._tabs.setObjectName("propertyTaskTabs")
         self._tabs.setDocumentMode(True)
@@ -1280,7 +1323,21 @@ class PropertyPanel(QWidget):
             self.processing.school_group,
         ):
             proc_layout.addWidget(self._take_processing_widget(w))
-        apply_row = QVBoxLayout()
+        proc_layout.addWidget(self._make_export_panel())
+        proc_layout.addStretch()
+
+        # 只滚动参数组，底部两个操作始终留在当前任务页内。
+        self.proc_tab = QWidget()
+        tab_layout = QVBoxLayout(self.proc_tab)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
+        tab_layout.setSpacing(0)
+        self.proc_scroll = self._scroll_wrap(proc_page)
+        tab_layout.addWidget(self.proc_scroll, 1)
+        footer = QFrame()
+        footer.setObjectName("stickyBar")
+        apply_row = QVBoxLayout(footer)
+        apply_row.setContentsMargins(8, 8, 8, 8)
+        apply_row.setSpacing(5)
         self.btn_apply_current = QPushButton(T("btn_apply_current_short"))
         self.btn_apply_current.setToolTip(T("btn_apply_current_layer"))
         self.btn_apply_current.setObjectName("btnApplyCurrent")
@@ -1292,10 +1349,8 @@ class PropertyPanel(QWidget):
         self.btn_apply_all.clicked.connect(self.apply_all_clicked)
         apply_row.addWidget(self.btn_apply_current)
         apply_row.addWidget(self.btn_apply_all)
-        proc_layout.addLayout(apply_row)
-        proc_layout.addWidget(self._make_export_panel())
-        proc_layout.addStretch()
-        self._tabs.addTab(self._scroll_wrap(proc_page), T("task_processing"))
+        tab_layout.addWidget(footer)
+        self._tabs.addTab(self.proc_tab, T("task_processing"))
         self._tabs.setTabToolTip(0, T("tab_processing"))
 
         ei_page = QWidget()
@@ -1303,7 +1358,7 @@ class PropertyPanel(QWidget):
         ei_layout.setContentsMargins(8, 8, 8, 8)
         ei_layout.setSpacing(8)
         ei_layout.addWidget(self._take_processing_widget(self.processing.integration_group))
-        # 完整积分表只在本页显示；无结果时隐藏大块空表。
+        # 无结果时隐藏积分预览表。
         self.ei_result_summary = QLabel(T("integration_empty_short"))
         self.ei_result_summary.setObjectName("eiResultSummary")
         self.ei_result_summary.setWordWrap(True)
@@ -1326,8 +1381,8 @@ class PropertyPanel(QWidget):
         lines_layout = QVBoxLayout(lines_page)
         lines_layout.setContentsMargins(8, 8, 8, 8)
         lines_layout.setSpacing(8)
+        lines_layout.addWidget(self._make_line_panel())
         lines_layout.addWidget(self._take_processing_widget(self.processing.bottom_group))
-        lines_layout.addWidget(self._make_annotation_panel())
         lines_layout.addStretch()
         self._tabs.addTab(self._scroll_wrap(lines_page), T("task_lines"))
         self._tabs.setTabToolTip(2, T("tab_lines"))
@@ -1362,16 +1417,11 @@ class PropertyPanel(QWidget):
         self.processing.real_sed_params_changed.connect(self.real_sed_params_changed)
         self.processing.surface_line_changed.connect(self.surface_line_changed)
         self.processing.detect_schools_clicked.connect(self.detect_schools_clicked)
-        self.processing.stats_clicked.connect(self.stats_clicked)
         self.processing.detect_bottom_clicked.connect(self.detect_bottom_clicked)
         self.processing.draw_bottom_clicked.connect(self.draw_bottom_clicked)
-        self.processing.update_bottom_clicked.connect(self.update_bottom_clicked)
-        self.processing.quality_check_clicked.connect(self.quality_check_clicked)
-        self.processing.multifreq_clicked.connect(self.multifreq_clicked)
-        self.processing.sv_stats_clicked.connect(self.sv_stats_clicked)
-        self.processing.transect_split_clicked.connect(self.transect_split_clicked)
         self.processing.integration_clicked.connect(self.integration_clicked)
         self.processing.real_sed_clicked.connect(self.real_sed_clicked)
+        self.stats.stats_clicked.connect(self.stats_clicked)
         self.stats.integration_requested.connect(self.integration_requested)
 
     @staticmethod
@@ -1388,13 +1438,17 @@ class PropertyPanel(QWidget):
         scroll.setWidget(widget)
         return scroll
 
-    @staticmethod
-    def _take_processing_widget(widget: QWidget) -> QWidget:
-        parent = widget.parentWidget()
-        if parent is not None and parent.layout() is not None:
-            parent.layout().removeWidget(widget)
-        widget.setParent(None)
-        return widget
+    def _take_processing_widget(self, widget: QGroupBox) -> CollapsibleSection:
+        # 保留五个任务页及其控件实例，只替换参数组的外层标题。
+        section = CollapsibleSection(widget.title(), expanded=widget not in (
+            self.processing.preset_group, self.processing.school_group, self.processing.real_sed_group,
+        ))
+        self._sections[widget] = section
+        widget.setTitle("")
+        widget.setProperty("collapsible", True)
+        widget.layout().setContentsMargins(0, 0, 0, 0)
+        section.body_layout.addWidget(widget)
+        return section
 
     def _make_export_panel(self) -> QWidget:
         panel = QWidget()
@@ -1407,14 +1461,50 @@ class PropertyPanel(QWidget):
         layout.addWidget(button)
         return panel
 
-    def _make_annotation_panel(self) -> QWidget:
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        layout.addWidget(QLabel(T("panel_annotation_tools_hint")))
-        layout.addWidget(QLabel(T("panel_annotation_result_hint")))
-        return panel
+    def _make_line_panel(self):
+        section = self.line_section = CollapsibleSection(T("line_manage"))
+        self.line_list = QListWidget()
+        self.line_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.line_list.setTextElideMode(Qt.ElideRight)
+        self.line_list.setAccessibleName(T("line_manage"))
+        section.body_layout.addWidget(self.line_list)
+        self.line_buttons = {}
+        for keys in (("new", "offset", "rename"), ("color", "delete", "export")):
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            for key in keys:
+                label = T("line_" + key)
+                button = QPushButton(T("line_csv") if key == "export" else label)
+                button.setToolTip(label)
+                button.setStyleSheet("padding: 4px 5px;")
+                self.line_buttons[key] = button
+                row.addWidget(button)
+            section.body_layout.addLayout(row)
+        self.line_list.currentItemChanged.connect(self._update_line_buttons)
+        self._update_line_buttons(None)
+        return section
+
+    def _update_line_buttons(self, item):
+        target = item.data(Qt.UserRole) if item else None
+        self.line_buttons["delete"].setEnabled(target not in (None, "surface", "zero"))
+        self.line_buttons["rename"].setEnabled(target not in (None, "zero"))
+        self.line_buttons["color"].setEnabled(target is not None)
+
+    def set_lines(self, lines, active_id):
+        with QSignalBlocker(self.line_list):
+            self.line_list.clear()
+            for line in lines:
+                hint = (f"{lines.get(line.reference_id).name} {line.offset_m:+g} m"
+                        if line.kind == "derived" else T("line_" + line.kind))
+                item = QListWidgetItem(_line_swatch(line.color), f"{line.name}   ·   {hint}")
+                item.setToolTip(item.text())
+                item.setData(Qt.UserRole, line.id)
+                item.setCheckState(Qt.Checked if line.visible else Qt.Unchecked)
+                self.line_list.addItem(item)
+                if line.id == active_id:
+                    self.line_list.setCurrentItem(item)
+            self.line_list.setFixedHeight(4 * self.line_list.sizeHintForRow(0) + 6)
+        self._update_line_buttons(self.line_list.currentItem())
 
     def section_ids(self) -> tuple:
         return ("processing", "echo_integration", "lines", "display", "file_info")
@@ -1479,6 +1569,16 @@ class PropertyPanel(QWidget):
             "stats": 4,
         }.get(kind, 0)
         self._tabs.setCurrentIndex(tab_index)
+        if kind == "lines":
+            self.line_section.set_expanded(True)
+            self._tabs.currentWidget().ensureWidgetVisible(self.line_list)
+        group = {"noise": "noise", "schools": "school", "integration": "integration",
+                 "sed": "real_sed", "bottom": "bottom", "sv": "channel"}.get(kind)
+        if group:
+            section = self._sections[getattr(self.processing, f"{group}_group")]
+            section.set_expanded(True)
+            scroll = self.proc_scroll if tab_index == 0 else self._tabs.currentWidget()
+            scroll.ensureWidgetVisible(section.header)
 
     def save_settings(self):
         self.processing.save_settings()

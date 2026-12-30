@@ -1,16 +1,20 @@
 """Mixin: 交互操作：鼠标/区域交互、撤销重做、视图控制、导出"""
 
 import logging
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
 
 from src.gui.i18n import T
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from src.core.utils import squeeze_sv
+from src.core.processing import apply_manual_mask
+from src.core.utils import linear_mean_sv_db, squeeze_sv, vertical_profile
 from src.gui.export_dialog import ExportDialog
 from src.gui.toolbars import MouseMode
+from src.viz.cursor_coordinates import CursorCoordinates, TargetGrid, depth_at
 
 logger = logging.getLogger(__name__)
 
@@ -22,38 +26,118 @@ class InteractionMixin:
         self._current_mode = mode
         self.statusbar.set_status(T("msg_mode", mode=mode.name))
 
-    def _update_depth_at_cursor(self, ping: float, sample: float):
-        """将 sample index 转为实际深度(m)并更新状态栏（含 ping 时间戳）"""
-        if self._ds_Sv is None:
-            return
-        # 时间戳：ping index → ping_time（参照 Echoview 状态栏）
+    def _set_split_vertical(self, vertical):
+        self.echogram_splitter.setOrientation(Qt.Vertical if vertical else Qt.Horizontal)
+        self.echogram_splitter.setSizes([550, 450] if vertical else [500, 500])
+
+    def _set_sed_visible(self, visible):
+        self.echogram.set_linked_crosshair()
+        self.sed_echogram.set_linked_crosshair()
+        self.sed_echogram._update_hover(None)
+        # 隐藏期间 TS 的像素尺寸和视口可能过时，首次布局不能反向覆盖 Sv。
+        self._syncing_dual_view = True
         try:
-            pt = self._ds_Sv["ping_time"].values
-            pidx = round(ping)
-            if 0 <= pidx < len(pt):
-                self.statusbar.set_ping_time(pt[pidx])
+            self.sed_plot_card.setVisible(visible)
+            self._set_canvas_has_data(not self.plot_card.isHidden())
+            if visible:
+                self._set_split_vertical(self._act_vertical.isChecked())
+                self._sync_sed_lines()
+                self._align_legends()
+                self.sed_echogram.set_view_state(*self.echogram.get_view_state())
             else:
-                self.statusbar.set_ping_time(None)
-        except Exception:
-            self.statusbar.set_ping_time(None)
-        if "echo_range" in self._ds_Sv:
-            er = self._ds_Sv["echo_range"]
-            if "channel" in er.dims:
-                er = er.isel(channel=0)
-            pidx = round(ping)
-            if not 0 <= pidx < self._ds_Sv.sizes["ping_time"]:
-                self.statusbar.set_depth_info(float('nan'))
-                return
-            if "ping_time" in er.dims:
-                er = er.isel(ping_time=pidx)
-            er_vals = er.values
-            idx = round(sample)
-            if 0 <= idx < len(er_vals):
-                self.statusbar.set_depth_info(float(er_vals[idx]))
-            else:
-                self.statusbar.set_depth_info(float('nan'))
-        else:
-            self.statusbar.set_depth_info(float('nan'))
+                self.echogram._layout_legend()
+                self.echogram._resize_view()
+        finally:
+            self._syncing_dual_view = False
+
+    def _set_sed_targets(self, targets):
+        self.sed_echogram.set_single_targets(targets)
+        if targets is not None and not targets.empty:
+            self._act_sed.setChecked(True)
+
+    def _sync_sed_lines(self):
+        sv = self.echogram
+        lines = sv.get_lines()
+        if not sv._overlay_visibility["bottom"]:
+            lines.pop("bottom", None)
+        self.sed_echogram.set_lines(lines, sv._named_line_colors)
+
+    def _align_legends(self):
+        # 小数刻度或中英文标签宽度不同，上下分屏时仍要让 ping 列逐像素对齐。
+        sv, ts = self.echogram, self.sed_echogram
+        if self.echogram_splitter.orientation() != Qt.Vertical or sv.legend.width() == ts.legend.width():
+            return
+        width = max(r.legend.preferred_width(r.height()) for r in (sv, ts))
+        for r in (sv, ts):
+            if r.legend.width() != width:
+                r._layout_legend(width)
+                r._resize_view()
+
+    def _sync_dual_view(self, source, peer):
+        if self._syncing_dual_view or self.sed_plot_card.isHidden():
+            return
+        self._syncing_dual_view = True
+        try:
+            self._align_legends()
+            peer.set_view_state(*source.get_view_state())
+        finally:
+            self._syncing_dual_view = False
+
+    def _link_cursor(self, peer, ping, sample):
+        if not self.sed_plot_card.isHidden() and not self._syncing_dual_view:
+            peer.set_linked_crosshair(ping, sample)
+
+    def _on_canvas_data_changed(self):
+        self._show_workspace_view()
+        self.nav_bar.set_thumbnail(self.echogram.get_data())
+        self.sed_echogram.set_data_shape(*self.echogram.get_data().shape)
+        ds = self._ds_Sv
+        self.echogram.target_grid = self.sed_echogram.target_grid = TargetGrid(ds)
+        self._cursor_coords = CursorCoordinates(ds)
+        coord = self._cursor_coords.depth
+        if coord is not None:
+            profile = vertical_profile(coord, np.arange(coord.shape[-1]))
+            self.plot_card.depth_ruler.set_profile(profile)
+        self.sed_echogram.set_depth_coordinates(coord)
+        self.sed_plot_card.depth_ruler.set_profile(self.plot_card.depth_ruler._profile)
+        if ds is None:
+            return
+        combo = self.property_panel.processing.combo_channel
+        idx = combo.findData(self._current_channel)
+        self.plot_card.set_title_channel(combo.itemText(idx) if idx >= 0 else self._current_channel)
+
+    def _on_sv_variable_switched(self, key):
+        ds = self._ds_Sv
+        if ds is None or key not in ("Sv", "Sv_corrected") or key not in ds:
+            return
+        # 只切换显示，分析仍优先使用当前通道的 Sv_corrected。
+        self.plot_card.set_sv_variable(key == "Sv_corrected")
+        self.echogram.set_data(squeeze_sv(ds[key].values), preserve_view=True)
+        self._set_canvas_has_data(True)
+
+    def _update_depth_at_cursor(self, ping: float, sample: float):
+        cache = getattr(self, "_cursor_coords", None)
+        if cache is None or cache.dataset is not self._ds_Sv:
+            cache = self._cursor_coords = CursorCoordinates(self._ds_Sv)
+        pidx = round(ping)
+        depth, timestamp = np.nan, None
+        if 0 <= pidx < cache.size:
+            depth = depth_at(cache.depth, pidx, round(sample))
+            if cache.times is not None:
+                timestamp = cache.times[pidx]
+                if isinstance(timestamp, np.datetime64) and np.isnat(timestamp):
+                    timestamp = None
+        self.statusbar.set_ping_time(timestamp)
+        self.statusbar.set_depth_info(depth)
+        return depth
+
+    def _on_probe_moved(self, ping, sample):
+        depth = self._update_depth_at_cursor(ping, sample)
+        pidx = round(ping)
+        lat, lon = self._cursor_coords.gps(pidx)
+        self.statusbar.set_gps_info(lat, lon)
+        gps = self.statusbar.lbl_gps.text() if lat is not None else "--"
+        self.plot_card.probe.update_probe(pidx, depth, gps_text=gps)
 
     def _on_region_selected(self, x1, y1, x2, y2):
         if self._current_mode == MouseMode.SELECT_NOISE:
@@ -65,39 +149,54 @@ class InteractionMixin:
         if self._ds_Sv is None:
             return
         sv = squeeze_sv(self._ds_Sv["Sv"].values)
-        h, w = sv.shape
-        previous_mask = (
-            self._noise_mask_manual.copy()
-            if self._noise_mask_manual is not None
-            else None
-        )
-
-        if self._noise_mask_manual is None:
-            self._noise_mask_manual = np.zeros((h, w), dtype=bool)
-
-        px1 = max(0, int(min(x1, x2)))
-        py1 = max(0, int(min(y1, y2)))
-        px2 = min(h, int(max(x1, x2)))
-        py2 = min(w, int(max(y1, y2)))
-
+        px1, px2 = max(0, int(min(x1, x2))), min(sv.shape[0], int(max(x1, x2)))
+        py1, py2 = max(0, int(min(y1, y2))), min(sv.shape[1], int(max(y1, y2)))
         if px2 <= px1 or py2 <= py1:
-            self._noise_mask_manual = previous_mask
             return
 
+        self._record_noise_edit()
+        if self._noise_mask_manual is None:
+            self._noise_mask_manual = np.zeros(sv.shape, dtype=bool)
         self._noise_mask_manual[px1:px2, py1:py2] = True
-        self._undo_stack.append(("noise_mask", previous_mask))
-        self._redo_stack.clear()
+        region = {
+            "px1": px1, "py1": py1, "px2": px2, "py2": py2,
+            "mean_sv": linear_mean_sv_db(sv[px1:px2, py1:py2]),
+        }
+        rid = self._add_noise_row(region)
+        self._noise_regions[rid] = {"id": rid, **region}
 
+        # 新框只增加屏蔽像素，保留已有校正值，避免重复计算背景噪声。
+        ds = self._ds_Sv
+        if self._noise_enabled is True and not self._noise_applied:
+            self._stale_results.add("noise")
+        elif self._noise_enabled is False:
+            self._stale_results.discard("noise")
+        if "Sv_corrected" in ds:
+            corrected = ds["Sv_corrected"]
+            values = corrected.values.copy()
+            values[..., px1:px2, py1:py2] = np.nan
+            ds = ds.assign(Sv_corrected=corrected.copy(data=values, deep=False))
+        else:
+            ds = apply_manual_mask(ds, self._noise_mask_manual)
         self.echogram.set_noise_mask(self._noise_mask_manual)
-        self.region_table.add_region(
+        self._display_noise_result(ds)
+        self._mark_results_stale("bottom", "schools", "integration", "real_sed")
+        self._save_file_state()
+
+    def _add_noise_row(self, region):
+        px1, px2 = region["px1"], region["px2"]
+        py1, py2 = region["py1"], region["py2"]
+        return self.region_table.add_region(
             name=T("region_noise"), region_type=T("region_noise"),
             ping_range=f"{px1}-{px2}", depth_range=f"{py1}-{py2}",
-            area=(px2 - px1) * (py2 - py1), mean_sv=0.0,
+            area=(px2 - px1) * (py2 - py1), mean_sv=region["mean_sv"],
+            region_id=region.get("id"),
         )
-        self._save_file_state()
-        if hasattr(self, "_mark_results_stale"):
-            self._mark_results_stale("noise", "bottom", "schools", "integration", "real_sed")
-        self._apply_noise_params(automatic=getattr(self, "_noise_enabled", None) is True)
+
+    def _sync_noise_rows(self):
+        self.region_table.remove_regions_by_type(T("region_noise"))
+        for region in self._noise_regions.values():
+            self._add_noise_row(region)
 
     def _inspect_region(self, x1, y1, x2, y2):
         if self._ds_Sv is None:
@@ -131,27 +230,39 @@ class InteractionMixin:
 
     def _on_region_deleted(self, region_id: int):
         self.region_table.remove_region(region_id)
-
-    def _on_variable_selected(self, display_name: str):
-        # 变量列表显示 "Sv (原始)"，缓存 key 是 "Sv"
-        key = self._display_to_key.get(display_name, display_name)
-        data = self._variable_cache.get(key)
-        if data is not None:
-            self.echogram.set_data(data)
-            self._set_canvas_has_data(True)
+        if region_id not in self._noise_regions:
+            return
+        self._record_noise_edit()
+        del self._noise_regions[region_id]
+        # 基础掩膜与剩余框取并集，重叠部分只在最后一个框删除时恢复。
+        mask = deepcopy(self._noise_base_mask)
+        if self._noise_regions and mask is None:
+            mask = np.zeros_like(self._noise_mask_manual, dtype=bool)
+        for box in self._noise_regions.values():
+            mask[box["px1"]:box["px2"], box["py1"]:box["py2"]] = True
+        self._restore_noise_mask(mask)
 
     # ═══════════════════════════════════════════════════════
     # 撤销/重做
     # ═══════════════════════════════════════════════════════
 
+    def _push_noise_snapshot(self, stack, meta):
+        # .ep 1.3 的历史项只含掩膜，框信息仅在本次会话的平行栈中保存。
+        stack.append(("noise_mask", deepcopy(self._noise_mask_manual)))
+        meta.append(deepcopy((self._noise_base_mask, self._noise_regions)))
+
+    def _record_noise_edit(self):
+        self._push_noise_snapshot(self._undo_stack, self._noise_undo_meta)
+        self._redo_stack.clear()
+        self._noise_redo_meta.clear()
+        self.echogram._line_redo_stacks.clear()
+
     def _restore_noise_mask(self, mask):
-        """恢复手动噪声 mask，并同步重新计算依赖的去噪结果。"""
-        self._noise_mask_manual = mask.copy() if mask is not None else None
-        self.echogram.set_noise_mask(self._noise_mask_manual)
+        self._noise_mask_manual = mask
+        self.echogram.set_noise_mask(mask)
         self._save_file_state()
-        if hasattr(self, "_mark_results_stale"):
-            self._mark_results_stale("noise", "bottom", "schools", "integration", "real_sed")
-        self._apply_noise_params(automatic=getattr(self, "_noise_enabled", None) is True)
+        self._mark_results_stale("noise", "bottom", "schools", "integration", "real_sed")
+        self._apply_noise_params(automatic=self._noise_enabled is True)
 
     def _on_line_undo_recorded(self, line_id: str, snapshot) -> None:
         """同步渲染器记录的线段撤销快照到当前通道历史。"""
@@ -163,6 +274,7 @@ class InteractionMixin:
         while len(matching) > max_steps:
             self._undo_stack.pop(matching.pop(0))
         self._redo_stack.clear()
+        self._noise_redo_meta.clear()
         if echogram is not None and hasattr(echogram, "_line_redo_stacks"):
             echogram._line_redo_stacks.clear()
 
@@ -187,90 +299,39 @@ class InteractionMixin:
         self.statusbar.set_status(T("redo"))
 
     def _undo(self):
-        had_stack = bool(self._undo_stack)
-        echogram = getattr(self, "echogram", None)
-        while self._undo_stack:
-            action_type, data = self._undo_stack.pop()
-            if action_type == "noise_mask":
-                current = (
-                    self._noise_mask_manual.copy()
-                    if self._noise_mask_manual is not None
-                    else None
-                )
-                self._redo_stack.append(("noise_mask", current))
-                InteractionMixin._restore_noise_mask(self, data)
-                self.statusbar.set_status(T("undo"))
-                return
-            if isinstance(action_type, str) and action_type.startswith("line:"):
-                line_id = action_type.split(":", 1)[1]
-                current = (
-                    echogram.get_lines().get(line_id)
-                    if echogram is not None and hasattr(echogram, "get_lines")
-                    else None
-                )
-                if echogram is not None and hasattr(echogram, "_undo_line"):
-                    if echogram._undo_line(line_id=line_id, _notify=False):
-                        self._redo_stack.append(
-                            (action_type, current.copy() if current is not None else None)
-                        )
-                        self.statusbar.set_status(T("undo"))
-                        return
-        if not had_stack and echogram is not None and hasattr(echogram, "_undo_line"):
-            active_id = getattr(echogram, "_active_line_id", None)
-            current = (
-                echogram.get_lines().get(active_id)
-                if active_id is not None and hasattr(echogram, "get_lines")
-                else None
-            )
-            if echogram._undo_line(_notify=False):
-                if active_id is not None:
-                    self._redo_stack.append(
-                        (f"line:{active_id}", current.copy() if current is not None else None)
-                    )
-                self.statusbar.set_status(T("undo"))
+        InteractionMixin._restore_edit(self, redo=False)
 
     def _redo(self):
-        had_stack = bool(self._redo_stack)
-        echogram = getattr(self, "echogram", None)
-        while self._redo_stack:
-            action_type, data = self._redo_stack.pop()
-            if action_type == "noise_mask":
-                current = (
-                    self._noise_mask_manual.copy()
-                    if self._noise_mask_manual is not None
-                    else None
-                )
-                self._undo_stack.append(("noise_mask", current))
-                InteractionMixin._restore_noise_mask(self, data)
-                self.statusbar.set_status(T("redo"))
+        InteractionMixin._restore_edit(self, redo=True)
+
+    def _restore_edit(self, *, redo):
+        stack = self._redo_stack if redo else self._undo_stack
+        other = self._undo_stack if redo else self._redo_stack
+        restore = getattr(getattr(self, "echogram", None), "_redo_line" if redo else "_undo_line", None)
+        if not stack and restore:
+            restore()
+            return
+        while stack:
+            action, data = stack[-1]
+            if action == "noise_mask":
+                stack.pop()
+                meta = self._noise_redo_meta if redo else self._noise_undo_meta
+                other_meta = self._noise_undo_meta if redo else self._noise_redo_meta
+                self._push_noise_snapshot(other, other_meta)
+                if meta:
+                    self._noise_base_mask, self._noise_regions = meta.pop()
+                else:
+                    self._noise_base_mask = data.copy() if data is not None else None
+                    self._noise_regions = {}
+                self._sync_noise_rows()
+                self._restore_noise_mask(data)
+                self.statusbar.set_status(T("redo" if redo else "undo"))
                 return
-            if isinstance(action_type, str) and action_type.startswith("line:"):
-                line_id = action_type.split(":", 1)[1]
-                current = (
-                    echogram.get_lines().get(line_id)
-                    if echogram is not None and hasattr(echogram, "get_lines")
-                    else None
-                )
-                if echogram is not None and hasattr(echogram, "_redo_line"):
-                    if echogram._redo_line(line_id=line_id, _notify=False):
-                        self._undo_stack.append(
-                            (action_type, current.copy() if current is not None else None)
-                        )
-                        self.statusbar.set_status(T("redo"))
-                        return
-        if not had_stack and echogram is not None and hasattr(echogram, "_redo_line"):
-            active_id = getattr(echogram, "_active_line_id", None)
-            current = (
-                echogram.get_lines().get(active_id)
-                if active_id is not None and hasattr(echogram, "get_lines")
-                else None
-            )
-            if echogram._redo_line(_notify=False):
-                if active_id is not None:
-                    self._undo_stack.append(
-                        (f"line:{active_id}", current.copy() if current is not None else None)
-                    )
-                self.statusbar.set_status(T("redo"))
+            if isinstance(action, str) and action.startswith("line:") and restore:
+                # 与右键、快捷键共用渲染器信号，由回调移动历史记录，避免重复入栈。
+                if restore(line_id=action.split(":", 1)[1]):
+                    return
+            stack.pop()
 
     # ═══════════════════════════════════════════════════════
     # 视图
@@ -279,15 +340,15 @@ class InteractionMixin:
     def _reset_view(self):
         self.echogram.reset_view()
 
-    def _fit_view(self):
-        self.echogram.reset_view()
-
     def _clear_noise_regions(self):
-        if self._noise_mask_manual is None:
+        if (self._noise_mask_manual is None and not self._noise_regions
+                and self._noise_base_mask is None):
             return
-        self._undo_stack.append(("noise_mask", self._noise_mask_manual.copy()))
-        self._redo_stack.clear()
-        InteractionMixin._restore_noise_mask(self, None)
+        self._record_noise_edit()
+        self._noise_regions.clear()
+        self._noise_base_mask = None
+        self._sync_noise_rows()
+        self._restore_noise_mask(None)
         self.statusbar.set_status(T("msg_noise_cleared"))
 
     def _clear_schools(self):
@@ -295,13 +356,35 @@ class InteractionMixin:
             return
         self._schools_mask = None
         self._schools_df = None
+        self.stats_dialog.update_schools(None)
+        self.property_panel.stats.update_schools(None)
         self.echogram.set_school_mask(None)
         self._save_file_state()
         self.statusbar.set_status(T("msg_schools_cleared"))
+        self._refresh_workbench()
 
     # ═══════════════════════════════════════════════════════
     # 导出
     # ═══════════════════════════════════════════════════════
+
+    def _export_bottom_csv(self):
+        from src.core.export import export_bottom_csv
+
+        if self._ds_Sv is None or not any(line.id == "bottom" for line in self.line_manager):
+            self.statusbar.set_status(T("line_no_bottom"))
+            return
+        path, _ = QFileDialog.getSaveFileName(self, T("line_export"), "bottom.csv", "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            times = self._ds_Sv["ping_time"].values
+            depths = self.line_manager.resolve_for_pings("bottom", times)
+            export_bottom_csv(self._ds_Sv, depths, path)
+        except Exception as exc:
+            self.statusbar.set_status(T("stats_export_failed"))
+            QMessageBox.critical(self, T("stats_export_failed"), T("msg_export_failed", errors=exc))
+            return
+        self.statusbar.set_status(T("line_exported", path=path))
 
     def _export(self):
         dlg = ExportDialog(self)
@@ -322,6 +405,8 @@ class InteractionMixin:
             required_results.append("schools")
         if content.get("grid"):
             required_results.append("integration")
+        if content.get("real_sed"):
+            required_results.append("real_sed")
         if content.get("sv") and self._ds_Sv is not None and "Sv_corrected" in self._ds_Sv:
             required_results.append("noise")
         if required_results and not self._ensure_result_exportable(*required_results):
@@ -347,6 +432,13 @@ class InteractionMixin:
         if content.get("grid") and grid_df is not None and not grid_df.empty:
             if "csv" in formats:
                 targets.append(output_dir / "grid_stats.csv")
+        sed_targets_df = getattr(self, "_real_sed_df", None)
+        sed_grid_df = getattr(self, "_real_sed_grid_df", None)
+        if content.get("real_sed") and "csv" in formats:
+            if sed_targets_df is not None and not sed_targets_df.empty:
+                targets.append(output_dir / "sed_targets.csv")
+            if sed_grid_df is not None and not sed_grid_df.empty:
+                targets.append(output_dir / "sed_grid.csv")
         if "excel" in formats:
             targets.append(output_dir / "results.xlsx")
 
@@ -428,14 +520,29 @@ class InteractionMixin:
                 target = output_dir / "grid_stats.csv"
                 _run_export(target, lambda t=target: export_density_to_csv(grid_df, t))
 
+        if content.get("real_sed") and "csv" in formats:
+            from src.core.export import export_real_sed_to_csv
+            if sed_targets_df is not None and not sed_targets_df.empty:
+                target = output_dir / "sed_targets.csv"
+                _run_export(target, lambda t=target: export_real_sed_to_csv(sed_targets_df, t))
+            if sed_grid_df is not None and not sed_grid_df.empty:
+                target = output_dir / "sed_grid.csv"
+                _run_export(target, lambda t=target: export_real_sed_to_csv(sed_grid_df, t))
+
         if "excel" in formats:
             schools = self._schools_df if content.get("schools") else None
+            sed_targets = sed_targets_df if content.get("real_sed") else None
+            sed_grid = sed_grid_df if content.get("real_sed") else None
             from src.core.export import export_to_excel
             target = output_dir / "results.xlsx"
             _run_export(
                 target,
                 lambda t=target: export_to_excel(
-                    schools, grid_df if content.get("grid") else None, t
+                    schools,
+                    grid_df if content.get("grid") else None,
+                    t,
+                    sed_targets_df=sed_targets,
+                    sed_grid_df=sed_grid,
                 ),
             )
 
@@ -452,39 +559,3 @@ class InteractionMixin:
             return
 
         self.statusbar.set_status(T("msg_export_done", n=len(exported), dir=output_dir))
-
-    def _export_schools(self):
-        if self._schools_df is None or self._schools_df.empty:
-            QMessageBox.warning(self, T("dialog_warning"), T("msg_detect_schools_first"))
-            return
-        if not self._ensure_result_exportable("schools"):
-            return
-        path, _ = QFileDialog.getSaveFileName(self, T("menu_export_schools"), "", "CSV (*.csv)")
-        if path:
-            from src.core.export import export_schools_to_csv
-            try:
-                export_schools_to_csv(self._schools_df, path)
-                self.statusbar.set_status(f"{T('export_school_list')}: {path}")
-            except Exception as exc:
-                logger.exception("导出鱼群清单失败: %s", path)
-                msg = T("msg_export_failed", errors=f"{path}: {exc}")
-                QMessageBox.critical(self, T("dialog_error"), msg)
-                if hasattr(self, "_append_error_message"):
-                    self._append_error_message(msg)
-                self.statusbar.set_status(msg.splitlines()[0])
-
-    # ═══════════════════════════════════════════════════════
-    # 其他
-    # ═══════════════════════════════════════════════════════
-
-    def _show_about(self):
-        QMessageBox.about(self, T("about_title"),
-            T("about_html")
-        )
-
-    def _on_worker_error(self, msg):
-        self._run_all_chain = False
-        self.statusbar.hide_progress()
-        self.statusbar.set_status(f"{T('dialog_error')}: {msg}")
-        QMessageBox.critical(self, T("dialog_processing_error"), msg)
-

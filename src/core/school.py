@@ -6,7 +6,10 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from src.core.utils import depth_resolution, get_sv_array, get_vertical_coords, get_vertical_coords_2d, ping_resolution
+from src.core.utils import (
+    depth_resolution, get_sv_array, get_vertical_coords, get_vertical_coords_2d,
+    linear_mean_sv_db, ping_resolution,
+)
 
 logger = logging.getLogger("fish_acoustics")
 
@@ -179,9 +182,7 @@ def schools_to_dataframe(
         n_pixels = int(region.sum())
         area = n_pixels * abs(ping_res_s) * depth_res
 
-        sv_values = Sv[region]
-        sv_values = sv_values[np.isfinite(sv_values)]
-        mean_sv = float(np.mean(sv_values)) if len(sv_values) > 0 else np.nan
+        mean_sv = linear_mean_sv_db(Sv[region])
 
         records.append({
             "school_id": i,

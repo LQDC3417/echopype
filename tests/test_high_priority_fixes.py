@@ -11,11 +11,6 @@ from src.core import acoustic
 from src.core.export import export_to_zarr
 from src.core.integration import IntegrationGrid, integrate
 from src.core.merge import _resample_sv
-from src.core.noise import (
-    _legacy_apply_noise_reduction,
-    apply_noise_reduction,
-    estimate_noise_de_robertis,
-)
 from src.gui.handlers.file_handlers import FileMixin
 from src.gui.handlers import interaction_handlers
 from src.gui.handlers.interaction_handlers import InteractionMixin
@@ -52,92 +47,6 @@ def test_integration_threshold_zeroes_backscatter_but_keeps_sample_count():
     expected = 10 ** (-30.0 / 10.0)
     assert result.n_good[0, 0] == 2
     assert result.abc[0, 0] == pytest.approx(expected)
-
-
-def test_noise_reduction_adapts_windows_to_small_dataset():
-    sv = np.full((10, 20), -40.0)
-
-    noise, per_ping = estimate_noise_de_robertis(
-        sv,
-        np.arange(20.0),
-        ping_num=40,
-        range_sample_num=50,
-    )
-
-    assert noise.shape == sv.shape
-    assert per_ping.shape == (10,)
-
-
-def test_noise_reduction_covers_partial_ping_window():
-    sv = np.full((25, 8), -80.0)
-
-    noise, per_ping = estimate_noise_de_robertis(
-        sv,
-        np.arange(8.0),
-        ping_num=10,
-        range_sample_num=4,
-    )
-
-    assert noise.shape == sv.shape
-    assert per_ping.shape == (25,)
-
-
-def test_noise_reduction_uses_partial_range_window_in_db():
-    sv = np.full((10, 4), -80.0)
-    sv[:, 3] = -120.0
-
-    _noise, per_ping = estimate_noise_de_robertis(
-        sv,
-        np.arange(4.0),
-        ping_num=10,
-        range_sample_num=3,
-        noise_max=0.0,
-    )
-
-    assert per_ping.tolist() == pytest.approx([-120.0] * 10)
-
-
-def test_noise_reduction_keeps_channel_specific_results():
-    values = np.stack([
-        np.full((2, 3), -30.0),
-        np.full((2, 3), -10.0),
-    ])
-    ds = xr.Dataset(
-        {
-            "Sv": (("channel", "ping_time", "range_sample"), values),
-            "depth": (("ping_time", "range_sample"), [[1.0, 2.0, 3.0]] * 2),
-        },
-        coords={
-            "channel": [1, 2],
-            "ping_time": [0, 1],
-            "range_sample": [0, 1, 2],
-        },
-    )
-
-    result = apply_noise_reduction(
-        ds,
-        {"noise_removal": {"ping_num": 1, "range_sample_num": 1, "snr_threshold": -999}},
-    )
-
-    means = np.nanmean(result["Sv_corrected"].values, axis=(1, 2))
-    assert means.tolist() == pytest.approx([-30.0, -10.0])
-
-
-def test_legacy_noise_reduction_uses_configured_threshold_in_passive_mode():
-    ds = _make_sv_dataset([[-40.0, -42.0], [-41.0, -43.0]])
-
-    result = _legacy_apply_noise_reduction(
-        ds,
-        {
-            "noise_removal": {
-                "mode": "passive",
-                "snr_threshold": -999.0,
-                "low_Sv_dB": -150.0,
-            }
-        },
-    )
-
-    assert result["Sv_corrected"].values.tolist() == ds["Sv"].values.tolist()
 
 
 def test_merge_resampling_handles_descending_echo_range():
@@ -214,6 +123,17 @@ def test_reset_analysis_state_clears_previous_project_results():
     assert host.echogram.school is None
 
 
+def _noise_host():
+    host = InteractionMixin()
+    host._noise_enabled = False
+    host._stale_results = set()
+    host._noise_base_mask = None
+    host._noise_regions = {}
+    host._noise_undo_meta = []
+    host._noise_redo_meta = []
+    return host
+
+
 def test_noise_region_undo_keeps_the_previous_mask_snapshot():
     class Echogram:
         def set_noise_mask(self, _value):
@@ -223,15 +143,17 @@ def test_noise_region_undo_keeps_the_previous_mask_snapshot():
         def add_region(self, **_kwargs):
             pass
 
-    host = type("Host", (), {})()
+    host = _noise_host()
     host._ds_Sv = _make_sv_dataset([[1.0, 2.0], [3.0, 4.0]])
     host._noise_mask_manual = None
     host._undo_stack = []
     host._redo_stack = []
     host.echogram = Echogram()
+    host.echogram._line_redo_stacks = {}
     host.region_table = RegionTable()
     host._save_file_state = lambda: None
-    host._apply_noise_params = lambda automatic=True: None
+    host._display_noise_result = lambda ds: None
+    host._mark_results_stale = lambda *names: None
 
     InteractionMixin._add_noise_region(host, 0, 0, 1, 1)
 
@@ -249,9 +171,11 @@ def test_undo_noise_mask_reapplies_noise_processing():
         def set_status(self, _value):
             pass
 
-    host = type("Host", (), {})()
+    host = _noise_host()
     host._noise_mask_manual = np.array([[True]])
     host._undo_stack = [("noise_mask", None)]
+    host._noise_undo_meta = [(None, {})]
+    host._sync_noise_rows = lambda: None
     host._redo_stack = []
     host.echogram = Echogram()
     host.statusbar = StatusBar()

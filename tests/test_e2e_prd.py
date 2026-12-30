@@ -217,16 +217,16 @@ class TestFR09_DataExport:
 class TestFR10_GUI:
     def test_import_all_workers(self):
         from src.gui.workers import (
-            LoadFileWorker, ComputeSvWorker, NoiseRemovalWorker,
+            MergeFilesWorker, ComputeSvWorker, NoiseRemovalWorker,
             DetectSeafloorWorker, DetectSchoolsWorker,
-            IntegrationWorker, QualityCheckWorker,
-            MultifreqAnalysisWorker,
+            IntegrationWorker, RealSedWorker,
+            MultiFileRealSedWorker,
         )
         assert all(w is not None for w in [
-            LoadFileWorker, ComputeSvWorker, NoiseRemovalWorker,
+            MergeFilesWorker, ComputeSvWorker, NoiseRemovalWorker,
             DetectSeafloorWorker, DetectSchoolsWorker,
-            IntegrationWorker, QualityCheckWorker,
-            MultifreqAnalysisWorker,
+            IntegrationWorker, RealSedWorker,
+            MultiFileRealSedWorker,
         ])
 
     def test_import_main_window(self):
@@ -245,8 +245,8 @@ class TestFR10_GUI:
 
     def test_import_property_panel(self):
         from src.gui.property_panel import PropertyPanel
-        assert hasattr(PropertyPanel, "quality_check_clicked")
-        assert hasattr(PropertyPanel, "multifreq_clicked")
+        assert hasattr(PropertyPanel, "stats_clicked")
+        assert hasattr(PropertyPanel, "real_sed_clicked")
 
 
 # ═══════════════════════════════════════════════════════

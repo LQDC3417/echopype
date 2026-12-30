@@ -36,28 +36,24 @@ def test_pyinstaller_spec_packages_gui_svg_assets():
 
 def test_workbench_toolbar_labels_project_actions(qapp):
     """项目操作应使用图标加文字，画布工具仍保持紧凑图标形式。"""
-    from src.gui.toolbars import EchogramToolBar, StandardToolBar
+    from src.gui.toolbars import EchogramToolBar, MainToolBar, StandardToolBar
 
-    standard = StandardToolBar()
-    echogram = EchogramToolBar()
+    assert StandardToolBar is EchogramToolBar is MainToolBar
+    bar = MainToolBar()
     try:
-        assert standard.toolButtonStyle() == Qt.ToolButtonTextBesideIcon
-        assert echogram.toolButtonStyle() == Qt.ToolButtonIconOnly
-        assert [action.text() for action in standard.actions() if not action.isSeparator()] == [
-            "导入数据",
-            "打开项目",
-            "导出",
-        ]
-        assert all(not action.icon().isNull() for action in standard.actions() if not action.isSeparator())
-        assert not echogram.pan_button.icon().isNull()
-        assert echogram.pan_button.text() == ""
-        action_texts = [action.text() for action in echogram.actions()]
-        assert "< 上一个" not in action_texts
-        assert "下一个 >" not in action_texts
-        assert sum(action.isSeparator() for action in echogram.actions()) == 2
+        assert bar.toolButtonStyle() == Qt.ToolButtonTextBesideIcon
+        actions = {action.text(): action for action in bar.actions() if action.text()}
+        for text in ("导入 Raw", "打开项目", "全部运行", "导出"):
+            assert not actions[text].icon().isNull()
+            assert bar.widgetForAction(actions[text]).toolButtonStyle() == Qt.ToolButtonTextBesideIcon
+        assert not bar.pan_button.icon().isNull()
+        assert bar.pan_button.text() == ""
+        assert bar.widgetForAction(bar.draw_line_action).toolButtonStyle() == Qt.ToolButtonIconOnly
+        assert "< 上一个" not in actions
+        assert "下一个 >" not in actions
+        assert sum(action.isSeparator() for action in bar.actions()) == 4
     finally:
-        standard.close()
-        echogram.close()
+        bar.close()
 
 
 def test_property_panel_exposes_reference_ordered_accordion(qapp):
@@ -99,9 +95,9 @@ def test_property_panel_translates_workbench_section_titles(qapp):
             "Display",
             "Info",
         ]
+        assert panel.stats.btn_full_results.text() == "Full Results"
         assert panel.btn_apply_current.text() == "Apply current"
         assert "Export uses the current Echogram and processed results." in labels
-        assert "Selection, hand panning, and bottom drawing tools are in the toolbar above." in labels
     finally:
         panel.close()
         set_language(previous_language)
@@ -130,7 +126,7 @@ def test_main_window_uses_document_style_workspace_chrome(qapp):
         assert window.dock_left.titleBarWidget() is None
         assert window.dock_right.titleBarWidget() is None
         assert window.dock_bottom.titleBarWidget() is None
-        assert window.dock_left.windowTitle() == "文件与图层"
+        assert window.dock_left.windowTitle() == "调查概览"
         assert not window.dock_bottom.isVisible()
     finally:
         window.close()
@@ -156,17 +152,16 @@ def test_main_window_right_dock_shows_only_file_and_statistics(qapp):
         window.close()
 
 
-def test_left_panel_groups_project_view_and_channel_context(qapp):
-    """ESP3 风格左栏：Layers + Channels + 快捷操作。"""
+def test_left_panel_shows_survey_files_only(qapp):
     from src.gui.left_panel import LeftPanel
 
     panel = LeftPanel()
     try:
         group_titles = [group.title() for group in panel.findChildren(QGroupBox)]
-        assert group_titles == ["调查文件", "数据图层", "快捷操作"]
+        assert group_titles == ["调查文件"]
         assert panel.project_summary.text() == "当前无项目"
-        assert hasattr(panel, "variable_list")
-        assert hasattr(panel, "workflow_buttons")
+        panel.update_survey(["D:/survey/sample.raw"], has_data=True)
+        assert panel.file_list.item(0).text() == "01  sample.raw"
     finally:
         panel.close()
 

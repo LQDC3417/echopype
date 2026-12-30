@@ -17,7 +17,10 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from src.core.utils import depth_resolution, get_sv_array, get_vertical_coords, get_vertical_coords_2d, ping_resolution
+from src.core.utils import (
+    depth_resolution, get_sv_array, get_vertical_coords, get_vertical_coords_2d,
+    linear_mean_sv_db, ping_resolution,
+)
 
 logger = logging.getLogger("fish_acoustics")
 
@@ -372,7 +375,7 @@ def shoals_to_dataframe(result: ShoalExtractionResult, ds_Sv: xr.Dataset) -> pd.
             sv_values.extend(sv_ping[np.isfinite(sv_ping)])
             n_pixels += int(np.sum(depth_mask))
 
-        mean_sv = float(np.mean(sv_values)) if sv_values else np.nan
+        mean_sv = linear_mean_sv_db(sv_values)
         max_sv = float(np.max(sv_values)) if sv_values else np.nan
         area = n_pixels * abs(ping_res_s) * depth_res
 

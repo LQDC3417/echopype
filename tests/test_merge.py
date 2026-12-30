@@ -270,6 +270,49 @@ def test_merge_checks_later_ping_channel_grid_and_missing_calibration():
         merge_aligned([a, b])
 
 
+def test_merge_promotes_varying_tau_effective_to_per_ping():
+    a = _make_two_channel_ds([0, 1], np.full((2, 2, 2), -40.))
+    b = _make_two_channel_ds([1, 2, 3], np.full((2, 3, 2), -40.))
+    a["tau_effective"] = xr.DataArray(
+        [0.00010675, 0.00021350],
+        dims=("channel",),
+        attrs={"long_name": "Effective pulse length", "units": "s"},
+    )
+    b["tau_effective"] = xr.DataArray(
+        [0.00022705, 0.00045410],
+        dims=("channel",),
+        attrs={"long_name": "Effective pulse length", "units": "s"},
+    )
+    merged = merge_aligned([b, a], dedup=True)
+    assert merged["tau_effective"].dims == ("channel", "ping_time")
+    assert merged["tau_effective"].attrs["units"] == "s"
+    # 重叠 ping_time=1 去重保留排序后的首个来源（b 在前或 a 在前取决于稳定排序，但与 ping_time 长度一致）
+    assert merged["tau_effective"].shape == (2, 4)
+    np.testing.assert_allclose(merged["tau_effective"].isel(ping_time=0).values, [0.00010675, 0.00021350])
+    np.testing.assert_allclose(
+        merged["tau_effective"].isel(ping_time=[2, 3]).values,
+        [[0.00022705, 0.00022705], [0.00045410, 0.00045410]],
+    )
+
+    # 相同 tau_effective 保持原维度，不升维
+    same_b = b.assign(tau_effective=a["tau_effective"])
+    merged_same = merge_aligned([a, same_b], dedup=True)
+    assert merged_same["tau_effective"].dims == ("channel",)
+
+    # 无重复时间戳时合并顺序无关
+    c = _make_two_channel_ds([2, 3, 4], np.full((2, 3, 2), -45.))
+    c["tau_effective"] = b["tau_effective"]
+    xr.testing.assert_equal(merge_aligned([a, c]), merge_aligned([c, a]))
+
+    # 缺失或维度不兼容仍报错
+    missing_b = b.drop_vars("tau_effective")
+    with pytest.raises(ValueError, match="校准参数"):
+        merge_aligned([a, missing_b])
+    scalar_b = b.assign(tau_effective=xr.DataArray(0.00022705))
+    with pytest.raises(ValueError, match="校准参数"):
+        merge_aligned([a, scalar_b])
+
+
 @pytest.mark.real_data
 def test_real_raw_split_join_preserves_samples_and_integration():
     from pathlib import Path

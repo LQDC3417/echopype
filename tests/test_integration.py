@@ -60,6 +60,24 @@ def _make_result():
     )
 
 
+@pytest.mark.parametrize(("source", "expected"), [("config", 3.), ("line", 2.), ("explicit", 0.)])
+def test_integration_worker_passes_active_surface(mock_ds_Sv, source, expected):
+    from src.core.lines import LineManager
+    from src.gui.workers import IntegrationWorker
+
+    worker = IntegrationWorker(
+        mock_ds_Sv, {"surface_line": {"depth_m": 3.}},
+        line_manager=None if source == "config" else LineManager(),
+        surface_depth_m=0. if source == "explicit" else None,
+    )
+    results, errors = [], []
+    worker.finished.connect(results.append)
+    worker.error.connect(errors.append)
+    worker.run()
+    assert not errors
+    assert results[0].depth_start[0] == expected
+
+
 class TestIntegrationResult:
     """IntegrationResult 类测试"""
 
@@ -80,6 +98,22 @@ class TestIntegrationResult:
 
 class TestCreateIntegrationGrid:
     """create_integration_grid 函数测试"""
+
+    @pytest.mark.parametrize(("width", "edges"), [
+        (5., [2., 7., 12.]),
+        (5., [2., 7., 12., 14.]),
+        (0.3, [0.3, 0.6, 0.9]),
+        (0.1, [0.1, 0.2, 0.3]),
+        (0.1, [0., 0.1, 0.2]),
+        (5., [2., 2.1]),
+    ])
+    def test_surface_aligned_edges(self, mock_ds_Sv, width, edges):
+        grid = create_integration_grid(mock_ds_Sv, layer_width=width,
+                                       surface_depth_m=edges[0], max_depth_m=edges[-1])
+        assert grid.n_layers == len(edges) - 1
+        np.testing.assert_array_equal(grid.depth_start, edges[:-1])
+        np.testing.assert_array_equal(grid.depth_end, edges[1:])
+        assert np.all(grid.depth_end > grid.depth_start)
 
     def test_pings_esu(self, mock_ds_Sv):
         grid = create_integration_grid(mock_ds_Sv, esu_type=ESUType.PINGS, esu_size=100, layer_width=5.0)

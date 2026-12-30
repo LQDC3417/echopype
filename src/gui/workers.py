@@ -28,6 +28,38 @@ from src.core.processing import (
 logger = logging.getLogger(__name__)
 
 
+def guard_line_result(host, finished):
+    """绑定任务启动时的通道和线版本，切回同名通道时也要识别模型替换。"""
+    manager = getattr(host, "line_manager", None)
+    revision = getattr(manager, "revision", None)
+    if revision is None:
+        return finished
+    channel = getattr(host, "_current_channel", None)
+
+    def accept(result):
+        current_channel = getattr(host, "_current_channel", None)
+        current_manager = getattr(host, "line_manager", None)
+        current_revision = getattr(current_manager, "revision", None)
+        if (
+            current_channel != channel
+            or current_manager is not manager
+            or current_revision != revision
+        ):
+            logger.warning(
+                "Discarding stale result: expected channel=%r revision=%s, "
+                "current channel=%r revision=%s, manager replaced=%s",
+                channel, revision, current_channel, current_revision,
+                current_manager is not manager,
+            )
+            host._run_all_chain = False
+            host.statusbar.hide_progress()
+            host._report_step_result(T("line_stale"))
+            return
+        finished(result)
+
+    return accept
+
+
 @dataclass(frozen=True)
 class FileFailure:
     """单个 raw 文件失败信息。"""
@@ -84,27 +116,6 @@ class ReplayProjectWorker(QThread):
             self.error.emit(traceback.format_exc())
 
 
-class LoadFileWorker(QThread):
-    """加载 raw 文件"""
-    finished = Signal(object)  # EchoData
-    error = Signal(str)
-    progress = Signal(str)
-
-    def __init__(self, raw_file: Path, config: dict):
-        super().__init__()
-        self.raw_file = raw_file
-        self.config = deepcopy(config)
-
-    def run(self):
-        try:
-            from src.core.acoustic import open_single_file
-            self.progress.emit(f"{self.raw_file.name}")
-            echodata = open_single_file(self.raw_file, self.config)
-            self.finished.emit(echodata)
-        except Exception:
-            self.error.emit(traceback.format_exc())
-
-
 class ComputeSvWorker(QThread):
     """计算 Sv"""
     finished = Signal(object)  # xr.Dataset
@@ -126,6 +137,38 @@ class ComputeSvWorker(QThread):
             self.error.emit(traceback.format_exc())
 
 
+class VerifyProjectRawWorker(QThread):
+    """逐文件校验原录音，避免在界面线程读取大文件。"""
+
+    finished = Signal(object)
+    error = Signal(str)
+    progress = Signal(str)
+    progress_num = Signal(int, int)
+
+    def __init__(self, project):
+        super().__init__()
+        self.project = project
+
+    def _report_progress(self, cur, total, name):
+        if self.isInterruptionRequested():
+            raise InterruptedError
+        self.progress.emit(T("msg_verifying_raw", cur=cur, total=total, name=name))
+        self.progress_num.emit(cur - 1, total)
+
+    def run(self):
+        if self.isInterruptionRequested():
+            return
+        try:
+            result = self.project.classify_raw_files(self._report_progress)
+            if not self.isInterruptionRequested():
+                total = len(self.project.raw_files)
+                self.progress_num.emit(total, total)
+                self.finished.emit(result)
+        except Exception as exc:
+            if not self.isInterruptionRequested():
+                self.error.emit(T("msg_verify_raw_failed", reason=str(exc)))
+
+
 class MergeFilesWorker(QThread):
     """多文件合并加载 — 对齐拼接成一个 echogram
 
@@ -137,7 +180,6 @@ class MergeFilesWorker(QThread):
     error = Signal(str)
     progress = Signal(str)  # 文本状态
     progress_num = Signal(int, int)  # (当前文件数, 总数) 驱动进度条
-    file_ready = Signal(object, int, int)  # (ds_Sv, 当前索引, 总数) 增量显示
 
     def __init__(self, raw_files: list[Path], config: dict):
         super().__init__()
@@ -180,7 +222,7 @@ class MergeFilesWorker(QThread):
                         traceback=traceback.format_exc(),
                     )
                 )
-                self.progress.emit(f"文件失败: {path.name} ({stage})")
+                self.progress.emit(T("msg_raw_failed", cur=i + 1, total=total, name=path.name))
                 self.progress_num.emit(i + 1, total)
                 continue
 
@@ -190,7 +232,7 @@ class MergeFilesWorker(QThread):
             single_echodata = echodata
             self.progress_num.emit(i + 1, total)
             # 只发送轻量进度，不把完整 Dataset 交给主线程做增量 vstack。
-            self.progress.emit(f"文件完成: {path.name} [{i + 1}/{total}]")
+            self.progress.emit(T("msg_raw_loaded", cur=i + 1, total=total, name=path.name))
 
         if self.isInterruptionRequested():
             return
@@ -200,7 +242,7 @@ class MergeFilesWorker(QThread):
                 f"{item.path} [{item.stage}]: {item.error}\n{item.traceback}"
                 for item in failed_files
             )
-            self.error.emit(f"所有 raw 文件均处理失败\n{details}")
+            self.error.emit(f"{details}\n{T('msg_raw_all_failed')}")
             return
 
         try:
@@ -351,89 +393,6 @@ class DetectSchoolsWorker(QThread):
             self.progress.emit(T("msg_detecting_schools"))
             df = detect_schools(self.ds_Sv, self.config)
             self.finished.emit(df)
-        except Exception:
-            self.error.emit(traceback.format_exc())
-
-
-class QualityCheckWorker(QThread):
-    """数据质量检查工作线程
-
-    信号：
-    - finished(dict): 质量检查结果
-    - error(str): 错误信息
-    - progress(str): 进度信息
-    """
-    finished = Signal(dict)
-    error = Signal(str)
-    progress = Signal(str)
-
-    def __init__(self, ds_Sv, bottom=None):
-        super().__init__()
-        self.ds_Sv = ds_Sv
-        self.bottom = bottom
-
-    def run(self):
-        try:
-            from src.core.quality import check_bottom_line, check_sv_quality
-
-            self.progress.emit(T("msg_quality_checking"))
-            sv_result = check_sv_quality(self.ds_Sv)
-
-            bl_result = None
-            if self.bottom is not None:
-                self.progress.emit(T("msg_quality_checking"))
-                n_samples = self.ds_Sv.sizes.get("range_sample", 0)
-                bl_result = check_bottom_line(self.bottom, n_samples)
-
-            self.finished.emit({"sv": sv_result, "bottom": bl_result})
-
-        except Exception:
-            self.error.emit(traceback.format_exc())
-
-
-class MultifreqAnalysisWorker(QThread):
-    """多频率分析工作线程
-
-    信号：
-    - finished(object): 分析结果 (channel_summary, freq_comparison)
-    - error(str): 错误信息
-    - progress(str): 进度信息
-    """
-    finished = Signal(object)
-    error = Signal(str)
-    progress = Signal(str)
-
-    def __init__(self, ds_Sv, config, channels=None):
-        super().__init__()
-        self.ds_Sv = ds_Sv
-        self.config = deepcopy(config)
-        self.channels = channels
-
-    def run(self):
-        try:
-            from src.core.multifreq import (
-                compare_frequencies,
-                get_channel_summary,
-                list_channels,
-            )
-
-            self.progress.emit(T("msg_multifreq_analyzing"))
-            channel_summary = get_channel_summary(self.ds_Sv)
-
-            channels = list_channels(self.ds_Sv)
-            freq_comparison = None
-            if len(channels) >= 2:
-                self.progress.emit(T("msg_multifreq_analyzing"))
-                freq_comparison = compare_frequencies(self.ds_Sv, self.config, self.channels)
-            else:
-                self.progress.emit("--")
-
-            self.finished.emit({
-                "channel_summary": channel_summary,
-                "freq_comparison": freq_comparison,
-                "channels": channels,
-            })
-
         except Exception:
             self.error.emit(traceback.format_exc())
 
@@ -597,7 +556,7 @@ class MultiFileRealSedWorker(QThread):
         total = len(self.raw_files)
         for index, path in enumerate(self.raw_files):
             if self.isInterruptionRequested():
-                self.progress.emit("SED 已取消")
+                self.progress.emit(T("msg_sed_cancelled"))
                 return
             self.progress.emit(f"SED: {path.name} [{index + 1}/{total}]")
             stage = "open_raw"
@@ -638,10 +597,10 @@ class MultiFileRealSedWorker(QThread):
                         traceback=traceback.format_exc(),
                     )
                 )
-                self.progress.emit(f"SED 文件失败: {path.name} ({stage})")
+                self.progress.emit(T("msg_sed_file_failed", path=path.name, stage=stage))
 
             if self.isInterruptionRequested():
-                self.progress.emit("SED 已取消")
+                self.progress.emit(T("msg_sed_cancelled"))
                 return
 
         if successful_files == 0:
@@ -649,7 +608,7 @@ class MultiFileRealSedWorker(QThread):
                 f"{failure.path} [{failure.stage}]: {failure.error}"
                 for failure in failures
             )
-            self.error.emit(f"所有 raw 文件的 SED 均处理失败\n{details}")
+            self.error.emit(T("msg_sed_all_failed", details=details))
             return
 
         try:
@@ -681,53 +640,6 @@ class MultiFileRealSedWorker(QThread):
         )
 
 
-class SvStatsWorker(QThread):
-    """Sv 统计摘要工作线程"""
-    finished = Signal(object)
-    error = Signal(str)
-    progress = Signal(str)
-
-    def __init__(self, ds_Sv):
-        super().__init__()
-        self.ds_Sv = ds_Sv
-
-    def run(self):
-        try:
-            from src.core.density import sv_statistics_summary
-            self.progress.emit(T("msg_sv_stats"))
-            result = sv_statistics_summary(self.ds_Sv)
-            self.finished.emit(result)
-        except Exception:
-            self.error.emit(traceback.format_exc())
-
-
-class TransectSplitWorker(QThread):
-    """Transect 分段工作线程"""
-    finished = Signal(object)
-    error = Signal(str)
-    progress = Signal(str)
-
-    def __init__(self, ds_Sv, method="time_gap", max_gap_s=60.0):
-        super().__init__()
-        self.ds_Sv = ds_Sv
-        self.method = method
-        self.max_gap_s = max_gap_s
-
-    def run(self):
-        try:
-            from src.core.multifreq import get_channel_summary, split_transects
-            self.progress.emit(T("msg_transect_split"))
-            transect_ids = split_transects(self.ds_Sv, method=self.method, max_gap_s=self.max_gap_s)
-            n_transects = int(transect_ids.max()) + 1 if len(transect_ids) > 0 else 0
-            summary = get_channel_summary(self.ds_Sv)
-            self.finished.emit({
-                "transect_ids": transect_ids,
-                "n_transects": n_transects,
-                "channel_summary": summary,
-            })
-        except Exception:
-            self.error.emit(traceback.format_exc())
-
 class IntegrationWorker(QThread):
     """回声积分工作线程
 
@@ -743,14 +655,20 @@ class IntegrationWorker(QThread):
     progress_percent = Signal(int)
 
     def __init__(
-        self, ds_Sv, config, surface_depth_m=0.0, max_depth_m=None,
+        self, ds_Sv, config, surface_depth_m=None, max_depth_m=None,
         noise_enabled=None, manual_mask=None, line_manager=None,
         analysis_region=None, region_enabled=False, channel_id="", raw_paths=(),
     ):
         super().__init__()
         self.ds_Sv = ds_Sv
         self.config = deepcopy(config)
-        self.surface_depth_m = surface_depth_m
+        if surface_depth_m is None:
+            surface_depth_m = config.get("surface_line", {}).get("depth_m", 0.0)
+            if line_manager is not None:
+                surface = line_manager.get(line_manager.SURFACE_ID)
+                if surface.kind == "derived" and surface.reference_id == line_manager.ZERO_ID:
+                    surface_depth_m = surface.offset_m
+        self.surface_depth_m = float(surface_depth_m)
         self.max_depth_m = max_depth_m
         self.noise_enabled = noise_enabled
         self.manual_mask = None if manual_mask is None else manual_mask.copy()
@@ -768,6 +686,7 @@ class IntegrationWorker(QThread):
             from src.core.integration import (
                 ESUType,
                 create_integration_grid,
+                grid_bottom_depth,
                 integrate,
             )
 
@@ -790,11 +709,8 @@ class IntegrationWorker(QThread):
                 )
             self.analysis_dataset = integration_ds
             max_depth_m = self.max_depth_m
-            if max_depth_m is None and "bottom_depth" in integration_ds:
-                bottom = np.asarray(integration_ds["bottom_depth"].values)
-                valid = bottom[np.isfinite(bottom) & (bottom > 0)]
-                if valid.size:
-                    max_depth_m = float(valid.max())
+            if max_depth_m is None:
+                max_depth_m = grid_bottom_depth(integration_ds)
             grid = create_integration_grid(
                 integration_ds,
                 esu_type=esu_type,

@@ -68,6 +68,56 @@ def test_grid_visibility_and_alpha(qapp):
         r.set_overlay_visible("nope", True)
 
 
+def test_surface_aligned_grid_interpolates_fractional_sample_bounds(qapp):
+    from src.viz.opengl_renderer import EchogramRenderer
+
+    renderer = EchogramRenderer()
+    renderer.set_data(np.zeros((2, 4), dtype=np.float32))
+    ds = xr.Dataset({"depth": ("range_sample", [1., 3., 5., 9.])})
+    df = pd.DataFrame({"ping_start": [0, 0], "ping_end": [2, 2],
+                       "depth_lo": [2., 7.], "depth_hi": [7., 8.], "mean_Sv": [-50., -60.]})
+    renderer.set_grid_data(df, ds)
+    assert [(c["sample_start"], c["sample_end"]) for c in renderer._grid_cells] == [
+        (0.5, 2.5), (2.5, 2.75),
+    ]
+
+
+def test_grid_maps_physical_bounds_for_each_ping_in_interval(qapp):
+    from src.viz.opengl_renderer import EchogramRenderer
+
+    renderer = EchogramRenderer()
+    renderer.set_data(np.zeros((3, 4), dtype=np.float32))
+    ds = xr.Dataset({"depth": (("ping_time", "range_sample"),
+                               [[0., 2., 4., 6.], [1., 3., 5., 7.], [1., 3., 5., 7.]])})
+    df = pd.DataFrame({"ping_start": [0], "ping_end": [3],
+                       "depth_lo": [2.], "depth_hi": [5.], "mean_Sv": [-50.]})
+    renderer.set_grid_data(df, ds)
+    renderer._offset_x = renderer._offset_y = 0.
+    renderer._zoom_x = renderer._zoom_y = 2.
+    assert list(renderer._grid_screen_spans(renderer._grid_cells[0])) == [
+        (0., 2., 2., 5.), (2., 6., 1., 4.),
+    ]
+
+
+def test_new_channel_grid_and_surface_line_share_project_depth(qapp):
+    from src.gui.main_window import MainWindow
+
+    ds = xr.Dataset(
+        {"Sv": (("channel", "ping_time", "range_sample"), np.full((2, 2, 3), -50.))},
+        coords={"channel": ["A", "B"], "ping_time": [0, 1],
+                "echo_range": ("range_sample", [1., 3., 5.])},
+    )
+    window = MainWindow()
+    try:
+        window._project_channel_config["surface_line"] = {"depth_m": 3.5}
+        window._apply_sv_to_display(ds, ds.Sv.values)
+        window._activate_channel("B")
+        assert window._surface_depth_m == 3.5
+        np.testing.assert_allclose(window.echogram.get_lines()["surface"], [1.25, 1.25])
+    finally:
+        window.close()
+
+
 def test_display_panel_grid_checkbox(qapp):
     from src.gui.property_panel import DisplaySettingsPanel
 

@@ -128,3 +128,26 @@ def test_integration_requires_known_noise_policy_before_starting_worker(qapp, mo
         assert window._config == {"integration": {"kept": 1}}
     finally:
         window.close()
+
+
+def test_noise_policy_checkbox_handles_qt_checkstate_enum(qapp):
+    """PySide6 6.9 下 CheckState 枚举与 int 信号值均应正常更新去噪策略。"""
+    from PySide6.QtCore import Qt
+    from src.gui.main_window import MainWindow
+
+    window = MainWindow()
+    chk = window.property_panel.processing.chk_noise_enabled
+    try:
+        chk.setCheckState(Qt.CheckState.PartiallyChecked)
+        assert window._noise_enabled is None
+        chk.setCheckState(Qt.CheckState.Checked)
+        assert window._noise_enabled is True
+        chk.setCheckState(Qt.CheckState.Unchecked)
+        assert window._noise_enabled is False
+        # 直接传入枚举对象也应兼容，不抛出 TypeError
+        window._on_noise_policy_changed(Qt.CheckState.PartiallyChecked)
+        assert window._noise_enabled is None
+        window._on_noise_policy_changed(Qt.CheckState.Checked)
+        assert window._noise_enabled is True
+    finally:
+        window.close()

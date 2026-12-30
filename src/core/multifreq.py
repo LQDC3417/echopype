@@ -217,37 +217,3 @@ def compare_frequencies(
     result = pd.DataFrame(records)
     logger.info(f"多频率对比完成: {len(result)} 个通道")
     return result
-
-
-def compute_sv_per_channel(
-    ds_Sv: xr.Dataset,
-    echodata,
-    config: dict,
-) -> dict[str, xr.Dataset]:
-    """为每个通道分别计算 Sv（用于多频率独立处理）。
-
-    Parameters
-    ----------
-    ds_Sv : xr.Dataset
-        含所有通道的 Sv 数据集
-    echodata : echopype.EchoData
-    config : dict
-
-    Returns
-    -------
-    dict[str, xr.Dataset]
-        {channel_name: single_channel_ds_Sv}
-    """
-
-    channels = list_channels(ds_Sv)
-    result = {}
-
-    for ch in channels:
-        ds_ch = select_channel(ds_Sv, ch)
-        # 深度信息需要从 echodata 重新计算
-        from src.core.acoustic import _add_depth
-        ds_ch = _add_depth(ds_ch, echodata)
-        result[ch] = ds_ch
-        logger.info(f"通道 {ch} Sv 计算完成")
-
-    return result

@@ -54,6 +54,7 @@ class ExportDialog(QDialog):
         self.chk_sv = QCheckBox(T("export_sv_data"))
         self.chk_schools = QCheckBox(T("export_school_list"))
         self.chk_grid = QCheckBox(T("export_grid_stats"))
+        self.chk_real_sed = QCheckBox(T("export_real_sed"))
 
         self.chk_sv.setChecked(True)
         self.chk_schools.setChecked(True)
@@ -61,6 +62,7 @@ class ExportDialog(QDialog):
         content_layout.addWidget(self.chk_sv)
         content_layout.addWidget(self.chk_schools)
         content_layout.addWidget(self.chk_grid)
+        content_layout.addWidget(self.chk_real_sed)
         content_group.setLayout(content_layout)
         layout.addWidget(content_group)
 
@@ -71,6 +73,7 @@ class ExportDialog(QDialog):
         btn_cancel.clicked.connect(self.reject)
         btn_layout.addWidget(btn_cancel)
         btn_ok = QPushButton(T("export_confirm"))
+        btn_ok.setProperty("cssClass", "primary")
         btn_ok.setDefault(True)
         btn_ok.clicked.connect(self.accept)
         btn_layout.addWidget(btn_ok)
@@ -95,4 +98,5 @@ class ExportDialog(QDialog):
             "sv": self.chk_sv.isChecked(),
             "schools": self.chk_schools.isChecked(),
             "grid": self.chk_grid.isChecked(),
+            "real_sed": self.chk_real_sed.isChecked(),
         }

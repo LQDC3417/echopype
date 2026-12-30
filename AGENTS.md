@@ -36,7 +36,7 @@ raw/.ep 项目
 ```
 
 - `MainWindow`（`src/gui/main_window.py`）通过 Mixin 拆分逻辑：`src/gui/handlers/` 下的 `FileMixin` / `ProcessingMixin` / `AnalysisMixin` / `InteractionMixin`。改 GUI 行为优先找对应 handler，不要在 `main_window.py` 里无脑堆代码。
-- 统一去噪入口是 `src/core/processing.py::remove_noise()`（调 echopype）；`src/core/noise.py` 里还有遗留实现，GUI 主路径已不依赖它。
+- 统一去噪入口是 `src/core/processing.py::remove_noise()`（调 echopype）；遗留 `src/core/noise.py` 已删除。
 - UI 文案走 `src/gui/i18n.py` 的 `T("key")`，新字符串要同时补 `zh` / `en`。
 - 主题当前为浅色（`LIGHT_THEME`）；`DARK_THEME` 是兼容旧导入名的别名，不要把它当作另一套深色主题。
 - `.ep` 项目文件是 HDF5，存 raw 路径/校验和/配置/线与 mask；重开会校验 raw 是否仍在且校验和一致。
@@ -70,9 +70,10 @@ raw/.ep 项目
 | 文件 | 用途 |
 |------|------|
 | `docs/requirements-current.md` | 由代码反推的当前实现边界，改功能前先读 |
-| `docs/review-2026-09-05.md` | 最近一次全项目审查：已修问题 + 仍待科学验收的缺口 |
+| `docs/user-guide.md` | 当前界面与操作流程说明（已同步 2026-12-30 精简版） |
+| `docs/release-notes-2.0.1.md` | v2.0.1 发布说明（其列出的 9 项 P1/P2 已在后续本地提交中全部闭环） |
 | `docs/superpowers/plans/` | 历次改动计划（含具体验证命令） |
-| `HANDOFF.md` | 会话交接；**时间戳较旧**，进度以 `git log` / 最新 review 为准 |
+| `HANDOFF.md` | 会话交接（更新至 2026-12-30 / `bed63a3`） |
 | `README.md` | 安装与使用；结构描述可能滞后，以 `src/` 实际布局为准 |
 
 当前 `src/` 比 README 的目录树更新（例如 handlers 子包、`merge.py`/`processing.py`/`sed.py` 等），不要按 README 猜文件是否还存在。

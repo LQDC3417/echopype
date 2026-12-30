@@ -1,7 +1,4 @@
-"""通用工具：配置加载、日志、路径管理、内存监控
-
-注意：build_analysis_mask 已移至 src.core.region 模块，保留此处的兼容导入。
-"""
+"""通用工具：配置加载、日志、路径管理、内存监控"""
 
 import logging
 import os
@@ -10,8 +7,6 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 import yaml
-
-# 兼容导入：旧代码可能从 utils 导入 build_analysis_mask
 
 # 核心模块统一使用 "fish_acoustics" logger（见项目约定）
 logger = logging.getLogger("fish_acoustics")
@@ -27,10 +22,19 @@ def squeeze_sv(sv: np.ndarray) -> np.ndarray:
 def sv_to_linear(Sv: np.ndarray) -> np.ndarray:
     """将 Sv(dB) 转换为线性值，NaN 保留为 NaN。
 
-    注意：下游使用 np.nansum 时，NaN 区域贡献为零（与旧行为一致），
-    但 np.mean/np.median 等会正确排除 NaN 区域。
+    注意：下游使用 np.nansum 时，NaN 区域贡献为零，计算均值前应排除缺测。
     """
     return np.where(np.isfinite(Sv), 10.0 ** (Sv / 10.0), np.nan)
+
+
+def linear_mean_sv_db(values) -> float:
+    """有限 Sv 样本在线性域求均值后转回 dB，无有效功率时返回 NaN。"""
+    values = np.asarray(values, dtype=np.float64)
+    finite = values[np.isfinite(values)]
+    if not finite.size:
+        return np.nan
+    power = np.mean(sv_to_linear(finite))
+    return float(10 * np.log10(power)) if power > 0 else np.nan
 
 
 def get_sv_array(ds_Sv: xr.Dataset, source: str | None = None) -> np.ndarray:
@@ -196,7 +200,12 @@ def get_vertical_coords(ds_Sv: xr.Dataset) -> np.ndarray:
         if dim not in ("ping_time", "range_sample") and data.sizes[dim] == 1:
             data = data.isel({dim: 0})
 
-    coords = _extract_best_1d_profile(data.values)
+    return vertical_profile(data.values, range_sample)
+
+
+def vertical_profile(values, range_sample):
+    """由已缓存的垂直坐标生成标尺剖面，避免重复读取惰性数据。"""
+    coords = _extract_best_1d_profile(values)
     return _fill_1d_nans_monotonic(coords, range_sample)
 
 
@@ -254,44 +263,6 @@ def validate_config(config: dict) -> list[str]:
                 errors.append(f"配置缺少有效的 {section}.{field}")
 
     return errors
-
-
-def setup_logging(reservoir_name: str, output_dir: str) -> logging.Logger:
-    """设置日志"""
-    log_dir = Path(output_dir) / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-
-    logger = logging.getLogger("fish_acoustics")
-
-    # 避免重复添加 handler
-    if logger.handlers:
-        return logger
-
-    logger.setLevel(logging.INFO)
-
-    # 文件处理器
-    fh = logging.FileHandler(log_dir / f"{reservoir_name}.log", encoding="utf-8")
-    fh.setLevel(logging.INFO)
-
-    # 控制台处理器
-    ch = logging.StreamHandler()
-    ch.setLevel(logging.INFO)
-
-    formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-    fh.setFormatter(formatter)
-    ch.setFormatter(formatter)
-
-    logger.addHandler(fh)
-    logger.addHandler(ch)
-
-    return logger
-
-
-def get_output_dir(config: dict) -> Path:
-    """获取输出目录并创建"""
-    output_dir = Path(config["output"]["dir"])
-    output_dir.mkdir(parents=True, exist_ok=True)
-    return output_dir
 
 
 # ── 内存监控 ──────────────────────────────────────────────

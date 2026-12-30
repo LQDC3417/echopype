@@ -206,6 +206,10 @@ def merge_aligned(ds_list: list[xr.Dataset], dedup: bool = True) -> xr.Dataset:
         if not np.array_equal(_channel_values(ds), channel_vals):
             raise ValueError("多文件合并要求所有文件具有相同的 channel 坐标")
     # 静态校准量必须一致；逐 ping 校准量在后面随时间拼接。
+    # EK80 外业采集可能在不同文件间切换发射脉宽，compute_Sv 已逐文件用各自的
+    # tau_effective 完成校准；合并时若跨文件不同，则提升为逐 ping 变量保留。
+    promotable_static_vars = {"tau_effective"}
+    promoted_ping_vars: set[str] = set()
     static_names = {
         name for ds in ds_list for name, da in ds.data_vars.items()
         if set(da.dims) <= {"channel"}
@@ -213,8 +217,13 @@ def merge_aligned(ds_list: list[xr.Dataset], dedup: bool = True) -> xr.Dataset:
     for name in static_names:
         if any(name not in ds for ds in ds_list):
             raise ValueError(f"多文件校准参数不兼容或缺失：{name}")
-        if any(not ds[name].equals(first_ds[name]) for ds in ds_list[1:]):
+        if any(ds[name].dims != first_ds[name].dims for ds in ds_list[1:]):
             raise ValueError(f"多文件校准参数不兼容或缺失：{name}")
+        if any(not ds[name].equals(first_ds[name]) for ds in ds_list[1:]):
+            if name in promotable_static_vars:
+                promoted_ping_vars.add(name)
+            else:
+                raise ValueError(f"多文件校准参数不兼容或缺失：{name}")
     ping_names = {
         name for ds in ds_list for name, da in ds.data_vars.items()
         if "ping_time" in da.dims and "range_sample" not in da.dims and name != "bottom_depth"
@@ -234,7 +243,17 @@ def merge_aligned(ds_list: list[xr.Dataset], dedup: bool = True) -> xr.Dataset:
     # 逐文件重采样 + 收集 ping_time
     all_sv = []
     all_times = []
+    sample_steps = []
     for ds in ds_list:
+        # SED 的脉宽以源文件采样点计。保留 EK80 每个 ping 的原始距离步长供显示换算。
+        er = ds["echo_range"]
+        if "channel" in er.dims:
+            er = er.isel(channel=0)
+        if er.sizes["range_sample"] >= 2:
+            step = er.isel(range_sample=slice(0, 2)).diff("range_sample")
+            sample_steps.append(np.broadcast_to(step.values.reshape(-1), ds.sizes["ping_time"]))
+        else:
+            sample_steps.append(np.full(ds.sizes["ping_time"], np.nan))
         sv_resampled = _resample_sv(ds, common_grid)
         if sv_resampled.ndim == 2:
             sv_resampled = sv_resampled[np.newaxis, ...]
@@ -283,6 +302,9 @@ def merge_aligned(ds_list: list[xr.Dataset], dedup: bool = True) -> xr.Dataset:
             ),
         }
     )
+    merged.coords["source_sample_spacing_m"] = (
+        "ping_time", np.concatenate(sample_steps)[sort_idx][keep]
+    )
     merged.attrs.update(first.attrs)
     merged.attrs["merge_duplicate_count"] = int(len(times_all) - len(np.unique(times_all)))
     intervals = np.diff(times_sorted) / np.timedelta64(1, "s")
@@ -306,11 +328,26 @@ def merge_aligned(ds_list: list[xr.Dataset], dedup: bool = True) -> xr.Dataset:
     # 复制已验证一致的标量校准变量。
     # 缺失这些变量会导致下游 remove_background_noise 等报 KeyError
     for vname in first.data_vars:
-        if vname == "Sv":
+        if vname == "Sv" or vname in promoted_ping_vars:
             continue
         da = first[vname]
         if set(da.dims) <= {"channel"}:
             merged[vname] = da
+    # 跨文件变化的静态校准参数（如切换脉宽后的 tau_effective）提升为逐 ping 变量。
+    for vname in sorted(promoted_ping_vars):
+        da = first[vname]
+        target_dims = (*da.dims, "ping_time")
+        ping_axis = len(da.dims)
+        parts = [
+            np.repeat(np.asarray(ds[vname].values)[..., np.newaxis], ds.sizes["ping_time"], axis=ping_axis)
+            for ds in ds_list
+        ]
+        vals = np.concatenate(parts, axis=ping_axis)
+        vals = np.take(vals, sort_idx, axis=ping_axis)
+        if dedup:
+            vals = np.take(vals, np.flatnonzero(keep), axis=ping_axis)
+        merged[vname] = xr.DataArray(vals, dims=target_dims, attrs=dict(da.attrs))
+        logger.warning("多文件 %s 存在差异，已提升为逐 ping 变量保留", vname)
     # 按 ping 变化的校准变量保持其 channel 维度（含声速与吸收系数）。
     for vname in first.data_vars:
         if not all(vname in ds.data_vars for ds in ds_list):

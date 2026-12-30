@@ -204,6 +204,15 @@ def _integration_depth(ds_Sv: xr.Dataset) -> np.ndarray:
     return np.broadcast_to(get_vertical_coords(ds_Sv), get_sv_array(ds_Sv).shape)
 
 
+def grid_bottom_depth(ds_Sv: xr.Dataset) -> float | None:
+    """积分、回放和 SED 使用相同的最深有效底线，无底线时由网格取数据最大深度。"""
+    if "bottom_depth" not in ds_Sv:
+        return None
+    bottom = np.asarray(ds_Sv["bottom_depth"])
+    valid = bottom[np.isfinite(bottom) & (bottom > 0)]
+    return float(valid.max()) if valid.size else None
+
+
 def create_integration_grid(
     ds_Sv: xr.Dataset,
     esu_type: ESUType = ESUType.PINGS,
@@ -273,14 +282,16 @@ def create_integration_grid(
     else:
         raise ValueError(f"不支持的 EDSU 类型: {esu_type}")
 
-    # 创建垂直层
-    depth_edges = np.arange(d_min, d_max + layer_width, layer_width)
+    # 用整数层号定位内边界，避免浮点步进越过终点或留下极薄尾层。
+    n_layers = max(1, int(np.ceil((d_max - d_min) / layer_width - 1e-9)))
+    depth_edges = d_min + np.arange(n_layers + 1, dtype=np.float64) * layer_width
     depth_edges[-1] = d_max
+    if not np.all(np.diff(depth_edges) > 0):
+        raise ValueError("层宽过小，无法区分相邻深度边界")
     depth_starts = depth_edges[:-1]
     depth_ends = depth_edges[1:]
 
     n_intervals = len(ping_starts)
-    n_layers = len(depth_starts)
 
     logger.info(f"积分网格创建完成: {n_intervals} 个区间 × {n_layers} 层")
     logger.info(f"  EDSU 类型={esu_type.value}, 大小={esu_size}")

@@ -1,21 +1,20 @@
-"""Mixin: 文件操作：EP 项目新建/打开/保存、配置、变量列表"""
+"""EP 项目新建、打开、保存与通道切换。"""
 
 import logging
 from copy import deepcopy
 
 import numpy as np
-import pandas as pd
 from pathlib import Path
 
 from src.gui.i18n import T
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from src.core.ep_project import EpProject
 from src.core.lines import LineManager
 from src.core.region import AnalysisRegion
-from src.core.utils import load_config, squeeze_sv
-from src.gui.workers import MergeFilesWorker, MergeResult
+from src.core.utils import squeeze_sv
+from src.gui.workers import MergeFilesWorker, MergeResult, VerifyProjectRawWorker
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +26,24 @@ def _channel_id(value) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8")
     return str(value)
+
+
+def _reopened_stale_results(state: dict) -> set[str]:
+    """校准不会重算存盘的历史结果，空表同样是历史快照。"""
+    stale = set(state.get("stale_results", ()))
+    for field, result in (
+        ("schools_df", "schools"), ("integration_df", "integration"),
+        ("sed_df", "real_sed"), ("sed_grid_df", "real_sed"),
+    ):
+        if state.get(field) is not None:
+            stale.add(result)
+    if state.get("noise_applied"):
+        stale.add("noise")
+    return stale
+
+
+def _preview_paths(paths: list[Path]) -> str:
+    return "\n".join(str(path) for path in paths[:20])
 
 
 def _load_recent() -> list[str]:
@@ -158,6 +175,10 @@ class FileMixin:
             ),
             "analysis_region_enabled": bool(self._analysis_region_enabled),
             "noise_mask": None if self._noise_mask_manual is None else np.asarray(self._noise_mask_manual).copy(),
+            "_noise_session": deepcopy((
+                self._noise_base_mask, self._noise_regions,
+                self._noise_undo_meta, self._noise_redo_meta,
+            )),
             "school_mask": None if self._schools_mask is None else np.asarray(self._schools_mask).copy(),
             "schools_df": None if self._schools_df is None else self._schools_df.copy(deep=True),
             "integration_df": None if self._integration_df is None else self._integration_df.copy(deep=True),
@@ -174,6 +195,23 @@ class FileMixin:
             "line_redo_stacks": line_redo_stacks,
         }
 
+    def _restore_noise_session(self, state):
+        session = state.get("_noise_session")
+        if session is None:
+            # 1.3 项目只保存布尔掩膜，历史快照也只能作为无框的基础掩膜恢复。
+            self._noise_base_mask = deepcopy(self._noise_mask_manual)
+            self._noise_regions = {}
+            self._noise_undo_meta = [
+                (deepcopy(mask), {}) for action, mask in self._undo_stack if action == "noise_mask"
+            ]
+            self._noise_redo_meta = [
+                (deepcopy(mask), {}) for action, mask in self._redo_stack if action == "noise_mask"
+            ]
+        else:
+            (self._noise_base_mask, self._noise_regions,
+             self._noise_undo_meta, self._noise_redo_meta) = deepcopy(session)
+        self._sync_noise_rows()
+
     def _restore_channel_config(self, snapshot):
         if not snapshot:
             snapshot = self._project_channel_config
@@ -186,27 +224,19 @@ class FileMixin:
                 panel.processing.load_from_config(self._config or {})
             finally:
                 panel.processing.blockSignals(False)
-            from PySide6.QtCore import Qt
-            checkbox = panel.processing.chk_noise_enabled
-            checkbox.blockSignals(True)
-            policy = getattr(self, "_noise_enabled", False)
-            checkbox.setCheckState(
-                Qt.PartiallyChecked if policy is None
-                else Qt.Checked if policy else Qt.Unchecked
-            )
-            checkbox.blockSignals(False)
 
     def _clear_channel_results(self):
-        import pandas as pd
-
         self._schools_df = None
         self._integration_df = None
         self._real_sed_df = None
         self._real_sed_grid_df = None
-        self.stats_dialog.update_schools(pd.DataFrame())
-        self.stats_dialog.update_integration(None)
-        self.stats_dialog.update_real_sed(None)
-        self.property_panel.update_integration_preview(None)
+        if hasattr(self, "stats_dialog"):
+            self.stats_dialog.update_schools(None)
+            self.stats_dialog.update_integration(None)
+            self.stats_dialog.update_real_sed(None)
+        if hasattr(self, "property_panel"):
+            self.property_panel.stats.update_schools(None)
+            self.property_panel.update_integration_preview(None)
 
     def _activate_channel(self, channel_id, restore_state=True, force_restore=False):
         """切换到指定通道视图；活动 Dataset 与全通道原始数据共享原始数组。"""
@@ -221,7 +251,7 @@ class FileMixin:
             channel_values = list(source["channel"].values)
             available = {_channel_id(value): value for value in channel_values}
             if channel_id not in available:
-                raise ValueError(f"数据中不存在声学通道：{channel_id}")
+                raise ValueError(T("msg_missing_channel", channel=channel_id))
             active = source.sel(channel=[available[channel_id]])
         else:
             active = source
@@ -241,8 +271,9 @@ class FileMixin:
                 self.line_manager = LineManager()
                 self._active_line_id = LineManager.SURFACE_ID
                 self._surface_depth_m = float(
-                    (self._config or {}).get("surface_line", {}).get("depth_m", 2.0)
+                    self._project_channel_config.get("surface_line", {}).get("depth_m", 2.0)
                 )
+                self.line_manager.set_offset(LineManager.SURFACE_ID, self._surface_depth_m)
                 self._bottom_line = None
                 self._bottom_manually_edited = False
                 self.analysis_region = None
@@ -274,7 +305,7 @@ class FileMixin:
                 bounds = state.get("analysis_region")
                 self.analysis_region = AnalysisRegion(*bounds) if bounds else None
                 self._analysis_region_enabled = bool(state.get("analysis_region_enabled", False))
-                self._noise_mask_manual = state.get("noise_mask")
+                self._noise_mask_manual = deepcopy(state.get("noise_mask"))
                 self._schools_mask = state.get("school_mask")
                 self._schools_df = state.get("schools_df")
                 self._integration_df = state.get("integration_df")
@@ -282,47 +313,54 @@ class FileMixin:
                 self._real_sed_grid_df = state.get("sed_grid_df")
                 self._stale_results = set(state.get("stale_results", ()))
                 self._incomplete_results = set(state.get("incomplete_results", ()))
-                self._noise_applied = corrected is not None
+                self._noise_applied = corrected is not None and state.get("noise_applied", False)
                 self._undo_stack = deepcopy(state.get("undo_stack", []))
                 self._redo_stack = deepcopy(state.get("redo_stack", []))
                 target_undo, target_redo = self._line_history_from_channel_state(state)
-                self.stats_dialog.update_schools(self._schools_df if self._schools_df is not None else pd.DataFrame())
+                self.stats_dialog.update_schools(self._schools_df)
                 self.stats_dialog.update_integration(self._integration_df)
                 self.stats_dialog.update_real_sed(self._real_sed_grid_df)
+                self.property_panel.stats.update_schools(self._schools_df)
                 self.property_panel.update_integration_preview(self._integration_df)
 
+            self._restore_noise_session(state or {})
             if self._noise_mask_manual is not None and corrected is None:
                 from src.core.processing import apply_manual_mask
                 self._ds_Sv = apply_manual_mask(self._ds_Sv, self._noise_mask_manual)
-                self._channel_corrected[channel_id] = self._ds_Sv["Sv_corrected"].copy(deep=False)
+                if "Sv_corrected" in self._ds_Sv:
+                    self._channel_corrected[channel_id] = self._ds_Sv.Sv_corrected.copy(deep=False)
 
+        # 首次导入和旧项目没有通道快照，也要同步策略，不能触发去噪或置脏。
+        checkbox = self.property_panel.processing.chk_noise_enabled
+        with QSignalBlocker(checkbox):
+            checkbox.setCheckState(
+                Qt.PartiallyChecked if self._noise_enabled is None
+                else Qt.Checked if self._noise_enabled else Qt.Unchecked
+            )
         variable = "Sv_corrected" if "Sv_corrected" in self._ds_Sv else "Sv"
         sv = squeeze_sv(self._ds_Sv[variable].values)
-        self._update_variable_list(self._ds_Sv, squeeze_sv(self._ds_Sv["Sv"].values))
-        if old_channel != channel_id:
+        self._refresh_sv_controls(self._ds_Sv)
+        if old_channel != channel_id or force_restore:
             self.echogram.clear_grid_overlay()
             self.echogram.clear_single_targets()
             if hasattr(self.echogram, "clear_line_history"):
                 self.echogram.clear_line_history()
         self.echogram.set_data(sv)
+        if switching_state and self._real_sed_df is not None:
+            self.echogram.set_single_targets(self._real_sed_df)
         self._set_canvas_has_data(True)
-        self.nav_bar.set_thumbnail(sv)
         self.echogram.set_bottom_line(self._bottom_line)
         self.echogram.set_noise_mask(self._noise_mask_manual)
         self.echogram.set_school_mask(self._schools_mask)
         self.echogram.set_analysis_region_enabled(self._analysis_region_enabled)
         self._apply_analysis_region_to_ds()
         self._sync_lines_to_renderer()
-        self.echo_toolbar.set_editable_lines(self.line_manager.editable_lines())
-        if hasattr(self.echo_toolbar, "line_combo"):
-            combo = self.echo_toolbar.line_combo
-            combo.blockSignals(True)
-            idx = combo.findData(self._active_line_id)
-            combo.setCurrentIndex(max(idx, 0))
-            combo.blockSignals(False)
         if switching_state and hasattr(self.echogram, "set_line_history"):
             self.echogram.set_line_history(target_undo, target_redo)
         self._refresh_workbench()
+        if switching_state and old_channel != channel_id:
+            key = "msg_channel_stale" if self._stale_results else "msg_channel_active"
+            self.statusbar.set_status(T(key, channel=channel_id))
 
     def _on_channel_selected(self, index):
         channel_id = self.property_panel.processing.combo_channel.itemData(index)
@@ -332,11 +370,19 @@ class FileMixin:
     def _reset_analysis_state(self):
         """Reset transient analysis results when switching projects."""
         self._noise_mask_manual = None
+        self._noise_base_mask = None
+        self._noise_regions = {}
+        self._noise_undo_meta = []
+        self._noise_redo_meta = []
+        if hasattr(self, "region_table"):
+            self.region_table.remove_regions_by_type(T("region_noise"))
         self._noise_applied = False
         self._stale_results = set()
         self._channel_states = {}
         self._channel_corrected = {}
         self._ds_Sv_all = None
+        self._cursor_coords = None
+        self._ds_Sv = None
         self._current_channel = ""
         self._noise_enabled = False
         self._continue_integration_after_noise = False
@@ -345,15 +391,13 @@ class FileMixin:
         self._bottom_line = None
         self._bottom_manually_edited = False
         self._schools_mask = None
-        self._schools_df = None
-        self._integration_df = None
-        self._real_sed_df = None
-        self._real_sed_grid_df = None
+        FileMixin._clear_channel_results(self)
         self._ds_Sv_analysis = None
         self._analysis_region_enabled = False
         self.line_manager = LineManager()
         self.analysis_region = None
-        self.display_settings = {"colormap": "jet", "vmin": -90.0, "vmax": -30.0}
+        default_cmap = getattr(self, "default_colormap", "jet")
+        self.display_settings = {"colormap": default_cmap, "vmin": -90.0, "vmax": -30.0}
         self._active_line_id = LineManager.SURFACE_ID
         self._surface_depth_m = 2.0
         self._current_project_path = None
@@ -377,6 +421,11 @@ class FileMixin:
                 self.echogram.clear_grid_overlay()
             if hasattr(self.echogram, "clear_single_targets"):
                 self.echogram.clear_single_targets()
+        if hasattr(self, "sed_echogram"):
+            self._act_sed.setChecked(False)
+            self.echogram.target_grid = self.sed_echogram.target_grid = None
+            self.sed_echogram.set_data_shape(0, 0)
+            self.sed_plot_card.depth_ruler.set_profile([])
         if hasattr(self, "_set_overlay_actions_enabled"):
             self._set_overlay_actions_enabled(False)
         if hasattr(self, "echogram") and hasattr(self.echogram, "set_lines"):
@@ -384,10 +433,12 @@ class FileMixin:
         if hasattr(self, "echogram") and hasattr(self.echogram, "clear_line_history"):
             self.echogram.clear_line_history()
         if hasattr(self, "echogram") and hasattr(self.echogram, "set_colormap"):
-            self.echogram.set_colormap("jet", -90.0, -30.0)
+            self.echogram.set_colormap(default_cmap, -90.0, -30.0)
         if hasattr(self, "_apply_display_settings"):
-            self._apply_display_settings("jet", -90.0, -30.0)
-        if hasattr(self, "echo_toolbar"):
+            self._apply_display_settings(default_cmap, -90.0, -30.0)
+        if hasattr(self, "_refresh_line_toolbar"):
+            self._refresh_line_toolbar()
+        elif hasattr(self, "echo_toolbar"):
             self.echo_toolbar.set_editable_lines(self.line_manager.editable_lines())
 
     def _restore_project_results(self, proj: EpProject) -> None:
@@ -396,7 +447,9 @@ class FileMixin:
             self._schools_mask = proj.school_mask
             self.echogram.set_school_mask(proj.school_mask)
         if proj.noise_mask is not None:
-            self._noise_mask_manual = proj.noise_mask
+            self._noise_mask_manual = proj.noise_mask.copy()
+            self._noise_base_mask = proj.noise_mask.copy()
+            self._noise_regions = {}
             self.echogram.set_noise_mask(proj.noise_mask)
         if proj.schools_df is not None:
             self._schools_df = proj.schools_df
@@ -418,7 +471,10 @@ class FileMixin:
         """将当前 GUI 的项目级状态复制到持久化模型。"""
         self._capture_active_channel_state()
         proj.selected_channel_id = str(getattr(self, "_current_channel", ""))
-        proj.channel_states = deepcopy(getattr(self, "_channel_states", {}))
+        proj.channel_states = {
+            channel: deepcopy({k: v for k, v in state.items() if k != "_noise_session"})
+            for channel, state in getattr(self, "_channel_states", {}).items()
+        }
         proj.line_manager = LineManager.from_records(self.line_manager.to_records())
         if self.analysis_region is None:
             proj.analysis_region = None
@@ -488,10 +544,10 @@ class FileMixin:
                 )
             if hasattr(self, "_apply_display_settings"):
                 self._apply_display_settings(**self.display_settings)
-        if hasattr(self, "echo_toolbar"):
+        if hasattr(self, "_refresh_line_toolbar"):
+            self._refresh_line_toolbar()
+        elif hasattr(self, "echo_toolbar"):
             self.echo_toolbar.set_editable_lines(self.line_manager.editable_lines())
-
-    """文件操作：EP 项目新建/打开/保存、配置、变量列表"""
 
     # ═══════════════════════════════════════════════════════
     # EP 项目：新建
@@ -500,7 +556,7 @@ class FileMixin:
     def _new_project(self):
         """新建项目：选择多个 .raw 文件 → 合并 → 显示"""
         if self._current_worker is not None and self._current_worker.isRunning():
-            self.statusbar.set_status("请等待当前后台任务完成后再切换项目")
+            self.statusbar.set_status(T("msg_project_busy"))
             return
         if not self._confirm_unsaved_changes():
             return
@@ -526,11 +582,6 @@ class FileMixin:
         if not self._start_worker(worker, lambda result: self._on_merge_finished(result, raw_files)):
             return
 
-    def _on_file_ready(self, ds_Sv, cur: int, total: int):
-        """兼容旧信号：只更新轻量状态，不复制完整 Sv。"""
-        n_pings = ds_Sv.sizes.get("ping_time", 0)
-        self.statusbar.set_status(T("msg_files_merged", n=n_pings) + f"  [{cur}/{total}]")
-
     def _on_merge_finished(self, merge_result, raw_files=None):
         self._reset_analysis_state()
         if raw_files is not None:
@@ -547,17 +598,15 @@ class FileMixin:
                     f"{item.path} [{item.stage}]: {item.error}\n{item.traceback}"
                     for item in merge_result.failed_files
                 )
-                self._append_error_message(
-                    f"部分 raw 文件处理失败，已继续合并成功文件：\n{details}"
-                )
+                self._append_error_message(T("msg_raw_partial", details=details))
                 choice = QMessageBox.question(
                     self, T("dialog_warning"),
-                    "部分 RAW 文件处理失败。是否明确接受成功文件作为本次调查的完整输入范围？",
+                    T("msg_accept_subset"),
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
                 )
                 if choice == QMessageBox.Yes:
                     self._input_incomplete = False
-                    self.statusbar.set_status("已确认以成功加载的 RAW 子集作为本次完整分析范围")
+                    self.statusbar.set_status(T("msg_subset_accepted"))
         else:
             ds_Sv = merge_result
         """合并加载完成 → 缓存 + 显示"""
@@ -582,7 +631,9 @@ class FileMixin:
         duplicate_count = ds_Sv.attrs.get("merge_duplicate_count", 0)
         gap_indices = ds_Sv.attrs.get("merge_gap_ping_indices", "[]")
         if duplicate_count or gap_indices != "[]":
-            self.statusbar.set_status(f"文件合并完成：{n_pings} pings；重复 ping 去重 {duplicate_count} 个；时间断档后 ping：{gap_indices}")
+            self.statusbar.set_status(
+                T("msg_merge_details", n=n_pings, duplicates=duplicate_count, gaps=gap_indices)
+            )
 
     # ═══════════════════════════════════════════════════════
     # EP 项目：保存
@@ -592,7 +643,7 @@ class FileMixin:
         """保存当前项目为 .ep 文件"""
         worker = getattr(self, "_current_worker", None)
         if worker is not None and worker.isRunning():
-            self.statusbar.set_status("请等待当前处理完成后保存快照")
+            self.statusbar.set_status(T("msg_save_busy"))
             return False
         if not hasattr(self, "_current_raw_files") or not self._current_raw_files:
             QMessageBox.warning(self, T("dialog_warning"), T("msg_no_project"))
@@ -642,65 +693,130 @@ class FileMixin:
     # ═══════════════════════════════════════════════════════
 
     def _open_project(self):
-        """打开 .ep 项目文件"""
+        self._open_project_path(None)
+
+    def _locate_raw_folder(self, project_path, missing, previous_dir):
+        """首次定位和重试共用一个提示，取消时不改变当前工作台。"""
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle(T("raw_locate_title"))
+        prompt.setIcon(QMessageBox.Warning)
+        prompt.setTextFormat(Qt.PlainText)
+        key = "raw_locate_retry" if previous_dir else "raw_locate_prompt"
+        prompt.setText(T(key, n=len(missing), folder=previous_dir))
+        prompt.setInformativeText(_preview_paths(missing))
+        locate = prompt.addButton(T("raw_locate_button"), QMessageBox.AcceptRole)
+        cancel = prompt.addButton(T("scale_cancel"), QMessageBox.RejectRole)
+        prompt.setDefaultButton(locate)
+        prompt.setEscapeButton(cancel)
+        prompt.exec()
+        if prompt.clickedButton() != locate:
+            return ""
+        return QFileDialog.getExistingDirectory(
+            self, T("raw_locate_title"), str(project_path.parent)
+        )
+
+    def _open_project_path(self, path):
+        """打开项目和最近项目共用入口，先保护当前任务和未保存数据。"""
         if self._current_worker is not None and self._current_worker.isRunning():
-            self.statusbar.set_status("请等待当前后台任务完成后再切换项目")
+            self.statusbar.set_status(T("msg_project_busy"))
             return
         if not self._confirm_unsaved_changes():
             return
-        path, _ = QFileDialog.getOpenFileName(
-            self, T("open_project"), "", "EP Project (*.ep);;All Files (*)"
-        )
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(
+                self, T("open_project"), "", "EP Project (*.ep);;All Files (*)"
+            )
         if not path:
             return
 
+        project_path = Path(path)
         try:
-            proj = EpProject.load(Path(path))
+            proj = EpProject.load(project_path)
+            missing = proj.find_missing_raw_files()
+            relocated = 0
+            folder = ""
+            while missing:
+                folder = self._locate_raw_folder(project_path, missing, folder)
+                if not folder:
+                    return
+                count, missing = proj.relocate_raw_files(Path(folder))
+                relocated += count
+        except Exception as exc:
+            QMessageBox.critical(
+                self, T("dialog_error"),
+                T("msg_project_load_failed", path=project_path, reason=str(exc)),
+            )
+            return
 
-            # 完整性检查：所有 .raw 文件必须存在
-            all_ok, missing = proj.verify_raw_files()
-            if not all_ok:
-                missing_list = "\n".join(str(p) for p in missing[:20])
-                QMessageBox.critical(
-                    self, T("dialog_error"),
-                    T("msg_project_raw_missing", files=missing_list)
-                )
+        def on_merged(result):
+            if self._on_project_loaded(result, proj, project_path, relocated=relocated):
+                try:
+                    _save_recent(str(project_path))
+                except OSError:
+                    logger.exception("无法更新最近项目列表")
+
+        def on_verified(result):
+            missing, mismatched = result
+            if missing or mismatched:
+                errors = [
+                    T(key, n=len(paths), files=_preview_paths(paths))
+                    for key, paths in (
+                        ("msg_project_raw_missing", missing),
+                        ("msg_project_raw_mismatch", mismatched),
+                    ) if paths
+                ]
+                message = "\n\n".join(errors)
+                self._project_open_error(message.splitlines()[0], message)
+                QMessageBox.critical(self, T("dialog_error"), message)
                 return
+            self._start_project_worker(
+                MergeFilesWorker(proj.raw_files, proj.config),
+                T("msg_loading_files", n=len(proj.raw_files)), on_merged,
+            )
 
-            # 从 .raw 重新计算 Sv
-            self.statusbar.show_progress(T("msg_loading_files", n=len(proj.raw_files)))
-            worker = MergeFilesWorker(proj.raw_files, proj.config)
-            worker.progress.connect(self.statusbar.set_status)
-            worker.progress_num.connect(self.statusbar.set_progress_value)
-            if not self._start_worker(worker, lambda ds: self._on_project_loaded(ds, proj, Path(path))):
-                return
+        self._start_project_worker(
+            VerifyProjectRawWorker(proj), T("msg_verify_project"), on_verified
+        )
 
-            _save_recent(str(path))
-        except Exception as e:
-            QMessageBox.critical(self, T("dialog_error"), f"{e}")
+    def _start_project_worker(self, worker, message, finished):
+        self.statusbar.show_progress(message)
+        worker.progress.connect(self.statusbar.set_status)
+        worker.progress_num.connect(self.statusbar.set_progress_value)
+        if not self._start_worker(worker, finished):
+            self.statusbar.hide_progress()
 
-    def _on_project_loaded(self, ds_Sv, proj: EpProject, project_path=None):
-        """项目加载完成 → 显示 + 恢复分析结果"""
+    def _project_open_error(self, message, details=""):
+        self.statusbar.hide_progress()
+        self.statusbar.set_status(message)
+        self._append_error_message(details or message)
+
+    def _on_project_loaded(self, ds_Sv, proj: EpProject, project_path=None, relocated=0):
+        """先核对校准结果和快照，再替换当前项目。"""
         if isinstance(ds_Sv, MergeResult):
             if ds_Sv.failed_files:
-                self.statusbar.hide_progress()
-                self._append_error_message("项目加载失败：部分 raw 无法处理，保留当前项目，避免分析线和 mask 错位。")
-                return
-            ds_Sv = ds_Sv.dataset
-        selected_channel = _channel_id(getattr(proj, "selected_channel_id", "") or "")
-        if selected_channel and "channel" in ds_Sv["Sv"].dims:
-            available = [_channel_id(value) for value in ds_Sv["channel"].values]
-            if selected_channel not in available:
-                self.statusbar.hide_progress()
-                self._append_error_message(
-                    f"项目记录的通道 {selected_channel} 不存在于重新校准数据中；未切换到其他通道。"
+                message = T("msg_project_partial")
+                details = "\n".join(
+                    f"{item.path} [{item.stage}] {item.error}" for item in ds_Sv.failed_files
                 )
-                return
+                self._project_open_error(message, f"{message}\n{details}")
+                return False
+            ds_Sv = ds_Sv.dataset
+        selected_channel = _channel_id(proj.selected_channel_id or "")
+        if "channel" in ds_Sv.coords:
+            available = {_channel_id(v) for v in np.asarray(ds_Sv.channel.values).reshape(-1)}
+        else:
+            available = {"single"}
+        for channel in (selected_channel, *proj.channel_states):
+            if channel and channel not in available:
+                self._project_open_error(T("msg_project_channel_missing", channel=channel))
+                return False
         expected_shape = (ds_Sv.sizes["ping_time"], ds_Sv.sizes["range_sample"])
-        if any(mask is not None and mask.shape != expected_shape for mask in (proj.noise_mask, proj.school_mask)):
-            self.statusbar.hide_progress()
-            self._append_error_message("项目掩膜与当前拼接网格不一致，已保留当前项目。请重新导入 RAW 并检查分析区域，原项目文件未修改。")
-            return
+        for state in (vars(proj), *proj.channel_states.values()):
+            for key in ("noise_mask", "school_mask"):
+                mask = state.get(key)
+                if mask is not None and mask.shape != expected_shape:
+                    self._project_open_error(T("msg_project_mask_mismatch"))
+                    return False
         self._reset_analysis_state()
         self._current_raw_files = proj.raw_files
         self._current_project_path = project_path
@@ -713,8 +829,8 @@ class FileMixin:
             processing.load_from_config(self._config)
         finally:
             processing.blockSignals(False)
-        self._channel_states = deepcopy(getattr(proj, "channel_states", {}))
-        self._current_channel = getattr(proj, "selected_channel_id", "") or ""
+        self._channel_states = deepcopy(proj.channel_states)
+        self._current_channel = selected_channel
         self._input_incomplete = bool(proj.processing_state.get("input_incomplete", False))
         self._incomplete_results = set(proj.processing_state.get("incomplete_results", ()))
         if self._current_worker is not None:
@@ -735,29 +851,28 @@ class FileMixin:
         }
         self._apply_sv_to_display(ds_Sv, sv)
 
-        self._restore_project_results(proj)
-        if self._channel_states:
+        # 项目级标记只属于活动通道。切换前就要更新所有通道，避免立即另存时遗漏。
+        project_stale = _reopened_stale_results({**vars(proj), **proj.processing_state})
+        for channel, state in self._channel_states.items():
+            stale = _reopened_stale_results(state)
+            if channel == self._current_channel:
+                stale.update(project_stale)
+            state["stale_results"] = sorted(stale)
+
+        if self._current_channel in self._channel_states:
             self._activate_channel(self._current_channel, force_restore=True)
-        elif "channel" in ds_Sv["Sv"].dims:
-            # 旧项目只有一份全局状态；仅绑定到实际首通道并标为历史待核验。
-            self._capture_active_channel_state()
-        # 重开仅重新校准，旧结果是历史快照，不能冒充当前计算结果。
-        if proj.noise_mask is not None:
-            from src.core.processing import apply_manual_mask
-            self._ds_Sv = apply_manual_mask(self._ds_Sv, proj.noise_mask)
-            self._channel_corrected[self._current_channel] = self._ds_Sv["Sv_corrected"].copy(deep=False)
-            self._file_cache["merged"]["ds"] = self._ds_Sv_all
-            self._update_variable_list(self._ds_Sv)
-            corrected_sv = squeeze_sv(self._ds_Sv["Sv_corrected"].values)
-            self.echogram.set_data(corrected_sv)
-            self._set_canvas_has_data(True)
-            self.nav_bar.set_thumbnail(corrected_sv)
-        self._stale_results.update(proj.processing_state.get("stale_results", ()))
-        for name, value in (("schools", proj.schools_df), ("integration", proj.integration_df), ("real_sed", proj.sed_df)):
-            if value is not None:
-                self._stale_results.add(name)
-        if proj.processing_state.get("noise_applied"):
-            self._stale_results.add("noise")
+        else:
+            # 旧项目仅保存全局结果，绑定到实际活动通道。手动掩膜只应用一次。
+            self._restore_project_results(proj)
+            self.property_panel.update_integration_preview(self._integration_df)
+            self._stale_results = project_stale
+            if proj.noise_mask is not None and np.any(proj.noise_mask):
+                from src.core.processing import apply_manual_mask
+                self._display_noise_result(apply_manual_mask(self._ds_Sv, proj.noise_mask))
+                # 历史掩膜可用于显示，但本次会话尚未执行自动去噪。
+                self._noise_applied = False
+            if "channel" in ds_Sv["Sv"].dims:
+                self._capture_active_channel_state()
 
         # 恢复表线深度到 UI spin box
         spin = self.property_panel.processing.spin_surface
@@ -767,47 +882,19 @@ class FileMixin:
         self._apply_analysis_region_to_ds()
         self._update_surface_line_render()
 
-        self.statusbar.set_status(T("msg_project_opened", name=Path(self._current_project_path).name if self._current_project_path else ""))
-        self._set_project_dirty(False)
+        name = Path(project_path).name if project_path else ""
+        message = T("msg_project_opened", name=name)
         if self._noise_enabled is None:
-            self.property_panel.processing.chk_noise_enabled.setCheckState(Qt.PartiallyChecked)
-            self.statusbar.set_status("旧项目未区分去噪策略与内存处理状态，请在重算去噪设置中明确选择后再运行快照重算")
+            message = T("msg_project_noise_policy")
         if self._stale_results:
-            self.statusbar.set_status("项目已打开：历史结果待核验，当前为重新校准数据；可按已保存快照独立重算积分")
-
-    # ═══════════════════════════════════════════════════════
-    # 配置
-    # ═══════════════════════════════════════════════════════
-
-    def _open_config(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, T("open_config"), "", "YAML (*.yaml *.yml);;All (*)"
-        )
-        if path:
-            try:
-                config = load_config(path)
-                from src.core.utils import validate_config
-                errors = validate_config(config)
-                if errors:
-                    QMessageBox.warning(self, T("dialog_warning"), "\n".join(errors))
-                    return
-                self._config = config
-                self.statusbar.set_status(T("msg_config_loaded", path=path))
-                self.property_panel.processing.load_from_config(self._config)
-                self._mark_project_dirty()
-            except Exception as e:
-                QMessageBox.critical(self, T("dialog_error"), f"{e}")
-
-    def _save_config(self):
-        if self._config is None:
-            QMessageBox.warning(self, T("dialog_warning"), T("msg_no_config"))
-            return
-        path, _ = QFileDialog.getSaveFileName(self, T("save_config"), "", "YAML (*.yaml)")
-        if path:
-            import yaml
-            with open(path, "w", encoding="utf-8") as f:
-                yaml.dump(self._config, f, allow_unicode=True, default_flow_style=False)
-            self.statusbar.set_status(T("msg_config_saved", path=path))
+            message = T("msg_project_stale")
+        if relocated:
+            reminder = T("msg_project_relocated", n=relocated)
+            message = f"{reminder} {message}" if self._stale_results else reminder
+        self._set_project_dirty(bool(relocated))
+        self._refresh_workbench()
+        self.statusbar.set_status(message)
+        return True
 
     def _apply_sv_to_display(self, ds_Sv, sv):
         """将 Sv 数据应用到显示：优化内存 + 更新渲染器"""
@@ -842,43 +929,19 @@ class FileMixin:
         if hasattr(self.echogram, "set_file_sources"):
             sources = ds_Sv.source_file.values if "source_file" in ds_Sv else None
             self.echogram.set_file_sources(sources, ds_Sv.ping_time.values)
-        # 底部导航缩略图
-        if hasattr(self, "nav_bar"):
-            self.nav_bar.set_thumbnail(squeeze_sv(self._ds_Sv[display_var].values))
         self._update_file_info(ds_Sv)
         self._update_surface_line_render()
         log_memory_usage("load")
         if hasattr(self, "_refresh_workbench"):
             self._refresh_workbench()
 
-    # ═══════════════════════════════════════════════════════
-    # 变量列表管理
-    # ═══════════════════════════════════════════════════════
+    def _refresh_sv_controls(self, ds_Sv):
+        corrected = "Sv_corrected" in ds_Sv
+        self.plot_card.set_clean_enabled(corrected)
+        self.plot_card.set_sv_variable(corrected)
+        self._refresh_channel_list(ds_Sv)
 
-    def _update_variable_list(self, ds_Sv, sv_raw=None):
-        """更新变量列表和缓存映射"""
-        self.variable_list.clear_variables()
-        self._variable_cache.clear()
-        self._display_to_key.clear()
-
-        # 原始 Sv
-        if sv_raw is None:
-            sv_raw = ds_Sv["Sv"].values
-            if sv_raw.ndim == 3:
-                sv_raw = sv_raw[0]
-        self._variable_cache["Sv"] = sv_raw
-        self._display_to_key[T("display_sv_raw")] = "Sv"
-        self.variable_list.add_variable("Sv", sv_raw, T("display_sv_raw"))
-
-        # 去噪后 Sv_corrected
-        if "Sv_corrected" in ds_Sv:
-            sv_c = ds_Sv["Sv_corrected"].values
-            if sv_c.ndim == 3:
-                sv_c = sv_c[0]
-            self._variable_cache["Sv_corrected"] = sv_c
-            self._display_to_key[T("display_sv_corrected")] = "Sv_corrected"
-            self.variable_list.add_variable("Sv_corrected", sv_c, T("display_sv_corrected"))
-
+    def _refresh_channel_list(self, ds_Sv):
         # 通道列表始终从全通道数据读取，显示标签保留原始 channel ID。
         source = getattr(self, "_ds_Sv_all", None)
         if source is None:
@@ -901,6 +964,11 @@ class FileMixin:
             logger.exception("读取声学通道列表失败")
         if channels:
             self.property_panel.set_channels(channels)
+            combo = self.property_panel.processing.combo_channel
+            idx = combo.findData(self._current_channel)
+            if idx >= 0:
+                with QSignalBlocker(combo):
+                    combo.setCurrentIndex(idx)
 
     def _save_file_state(self):
         """保存当前文件状态到缓存"""
