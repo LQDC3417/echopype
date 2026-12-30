@@ -152,7 +152,9 @@ class ProcessingMixin:
 
         if not self._start_worker(worker, finish):
             return
-        self._noise_enabled = True
+        if self._noise_enabled is not True:
+            self._noise_enabled = True
+            self._mark_project_dirty()
         checkbox = self.property_panel.processing.chk_noise_enabled
         checkbox.blockSignals(True)
         checkbox.setCheckState(Qt.Checked)

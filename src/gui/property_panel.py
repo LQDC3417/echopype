@@ -130,6 +130,14 @@ class FileInfoTab(QWidget):
             self.row_samples.set_value(str(n_samples))
 
 
+class _NoisePolicyCheckBox(QCheckBox):
+    """三态仅用于显示旧项目未知策略；用户点击只在未选/已选间切换。"""
+
+    def nextCheckState(self):
+        state = Qt.Unchecked if self.checkState() == Qt.Checked else Qt.Checked
+        self.setCheckState(state)
+
+
 class ProcessingTab(QWidget):
     """处理参数标签页"""
 
@@ -209,7 +217,7 @@ class ProcessingTab(QWidget):
         self.spin_snr.setRange(0, 30)
         self.spin_snr.setValue(3.0)
         self.spin_snr.setSuffix(" dB")
-        self.chk_noise_enabled = QCheckBox(T("noise_policy_enabled"))
+        self.chk_noise_enabled = _NoisePolicyCheckBox(T("noise_policy_enabled"))
         self.chk_noise_enabled.setToolTip(T("noise_policy_tip"))
         self.chk_noise_enabled.setTristate(True)
 

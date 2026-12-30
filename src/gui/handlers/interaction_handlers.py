@@ -318,7 +318,11 @@ class InteractionMixin:
                 meta = self._noise_redo_meta if redo else self._noise_undo_meta
                 other_meta = self._noise_undo_meta if redo else self._noise_redo_meta
                 self._push_noise_snapshot(other, other_meta)
-                self._noise_base_mask, self._noise_regions = meta.pop()
+                if meta:
+                    self._noise_base_mask, self._noise_regions = meta.pop()
+                else:
+                    self._noise_base_mask = data.copy() if data is not None else None
+                    self._noise_regions = {}
                 self._sync_noise_rows()
                 self._restore_noise_mask(data)
                 self.statusbar.set_status(T("redo" if redo else "undo"))

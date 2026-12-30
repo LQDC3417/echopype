@@ -357,3 +357,39 @@ def test_ep_roundtrip_history_is_mask_only(window, dataset, tmp_path):
     w._undo()
     assert not _rows(w) and w._noise_base_mask is None
     _assert_raw(w)
+
+
+def test_noise_policy_checkbox_click_skips_indeterminate_state(window):
+    box = window.property_panel.processing.chk_noise_enabled
+    box.setCheckState(Qt.Unchecked)
+    box.nextCheckState()
+    assert box.checkState() == Qt.Checked
+    box.nextCheckState()
+    assert box.checkState() == Qt.Unchecked
+    # Legacy indeterminate state resolves cleanly to Checked on a single click.
+    box.setCheckState(Qt.PartiallyChecked)
+    box.nextCheckState()
+    assert box.checkState() == Qt.Checked
+
+
+def test_undo_noise_mask_handles_missing_meta_gracefully(window):
+    w = window
+    w._add_noise_region(0, 0, 2, 2)
+    assert w._noise_undo_meta
+    w._noise_undo_meta.clear()
+    w._undo()
+    assert w._noise_mask_manual is None
+    assert w._noise_base_mask is None
+    assert w._noise_regions == {}
+    assert not _rows(w)
+
+
+def test_apply_noise_params_automatic_marks_project_dirty(window, tmp_path):
+    w = window
+    w._current_raw_files = [tmp_path / "a.raw"]
+    w._noise_enabled = False
+    w._set_project_dirty(False)
+    w._start_worker = lambda *_a, **_kw: True
+    w._apply_noise_params(automatic=True)
+    assert w._noise_enabled is True
+    assert w._project_dirty is True
